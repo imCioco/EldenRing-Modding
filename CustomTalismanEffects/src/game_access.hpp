@@ -1,8 +1,13 @@
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <string>
 #include <vector>
+
+#include <param/param_defines.hpp>
+#include <param/param_file.hpp>
+#include <param/param_iterator.hpp>
 
 #include "scan.hpp"
 
@@ -10,6 +15,31 @@ namespace cte {
 
 // ---- game access -------------------------------------------------------
 extern mem::Module g_mod;
+
+// The live param table whose file carries `param_type`, libER's index tried first.
+// Every read is guarded, so this is null (never a crash) until the game publishes it.
+from::param::param_file* find_param_file(from::param::param_index compiled_index,
+                                         const char* param_type);
+
+template <typename Row>
+struct ParamRows {
+    from::param::param_file* file;
+    from::param::param_iterator<Row> begin() const {
+        return file ? from::param::param_iterator<Row>(*file, 0) : from::param::param_iterator<Row>{};
+    }
+    from::param::param_iterator<Row> end() const {
+        return file ? from::param::param_iterator<Row>(*file, file->row_count)
+                    : from::param::param_iterator<Row>{};
+    }
+};
+
+template <typename Row>
+Row* find_param_row(from::param::param_file* file, int row_id) {
+    const ParamRows<Row> rows{file};
+    const auto found = std::lower_bound(rows.begin(), rows.end(), row_id,
+        [](const auto& entry, int wanted) { return entry.first < wanted; });
+    return found != rows.end() && (*found).first == row_id ? &(*found).second : nullptr;
+}
 
 // Resolve the local player ChrIns via WorldChrMan. Returns 0 if not in-game.
 uintptr_t get_player_ins();

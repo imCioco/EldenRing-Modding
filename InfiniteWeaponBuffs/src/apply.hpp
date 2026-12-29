@@ -20,8 +20,8 @@ struct AffectLog {
     const char* category = "";  // "grease" / "spell" / "consumable" / ...
     std::string source;         // named item/spell, e.g. "2170:Fire Grease"
     // Formatted result lines (with Paramdex names), gathered across all sources.
-    std::vector<std::string> affected; // "+ <id:Name>  ->  <dur>   (via ...)"
-    std::vector<std::string> skipped;  // "- <id:Name>  NOT extended (<reason>) ..."
+    std::vector<std::string> affected; // "<id:Name> extended to <dur> (via ...)"
+    std::vector<std::string> skipped;  // "<id:Name> not extended: <reason> ..."
     std::unordered_set<int>  seen;     // ids already reported (either list)
 };
 

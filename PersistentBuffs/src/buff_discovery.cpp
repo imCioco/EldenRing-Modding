@@ -212,7 +212,7 @@ void build_tracked_speffects() {
     g_source_of.clear();
     g_enchant_categories.clear();
     int n_grease = 0, n_spell = 0, n_consum = 0, n_skill = 0;
-    int n_physick = 0, n_utility = 0;
+    int n_physick_goods = 0, n_physick_named = 0, n_utility = 0;
 
     // 1. Greases (weapon/shield buffs) -- trusted narrow source, chain-walked.
     //    Their spCategory values seed the enchant-category set used to tell
@@ -289,7 +289,31 @@ void build_tracked_speffects() {
             // lands on the player is inert (PB only re-applies ACTIVE ids).
             if (!r || is_debuff(r) || is_foe_only(r)) continue;
             g_source_of[node] |= kSrcConsumable;
-            if (is_tear && g_physick_effects.insert(node).second) ++n_physick;
+            if (is_tear && g_physick_effects.insert(node).second) ++n_physick_goods;
+            if (g_tracked_speffects.insert(node).second) ++n_consum;
+        }
+    }
+
+    // The game's Physick executor is not limited to a goods row's direct
+    // refId/Behavior chain. It deliberately supports Behavior, Bullet, SFX and
+    // special-case tears (ExpandedRunePhysickSlots extends that exact native
+    // executor). Consequently, some ACTIVE tear SpEffects are not reachable
+    // from EquipParamGoods and the source-only scan above silently misses them.
+    //
+    // Paramdex consistently labels the vanilla + DLC effect family "[Tear]".
+    // Use that embedded/overridable name map as a completeness fallback, then
+    // apply the same non-debuff/non-foe gate and chain walk as goods discovery.
+    // An overhaul can extend this without rebuilding by supplying the optional
+    // SpEffectParam.txt name overlay next to the DLL.
+    for (const auto& [id, name] : g_names) {
+        if (name.find("[Tear]") == std::string::npos) continue;
+        std::unordered_set<int> chain;
+        collect_all_chain(id, chain);
+        for (int node : chain) {
+            const auto* r = sp_row(node);
+            if (!r || is_debuff(r) || is_foe_only(r)) continue;
+            g_source_of[node] |= kSrcConsumable;
+            if (g_physick_effects.insert(node).second) ++n_physick_named;
             if (g_tracked_speffects.insert(node).second) ++n_consum;
         }
     }
@@ -331,10 +355,12 @@ void build_tracked_speffects() {
     for (const auto& [id, src] : g_source_of)
         if (src & kSrcEnchantVfx) ++n_enchant_vfx;
     flog("buff filter: tracked %zu SpEffect(s) [greases %d, spells %d, "
-         "consumables %d (physick tears %d), skills/AoW %d, "
+         "consumables %d (physick tear effects %zu: %d goods-linked + %d "
+         "named fallback), skills/AoW %d, "
          "utility %d] -- param-driven source allowlist (%zu enchant categor%s, "
          "%zu enchant-vfx effect(s))",
-         g_tracked_speffects.size(), n_grease, n_spell, n_consum, n_physick,
+         g_tracked_speffects.size(), n_grease, n_spell, n_consum,
+         g_physick_effects.size(), n_physick_goods, n_physick_named,
          n_skill, n_utility, g_enchant_categories.size(),
          g_enchant_categories.size() == 1 ? "y" : "ies", n_enchant_vfx);
 }

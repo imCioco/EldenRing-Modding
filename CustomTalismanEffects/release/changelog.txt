@@ -1,0 +1,1 @@
+updated for Elden Ring 1.17.2 and no longer tied to one game version: game addresses are now found at runtime (works on 1.16 through 1.17.2).

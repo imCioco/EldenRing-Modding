@@ -5,8 +5,7 @@
 #include <set>
 #include <vector>
 
-// libER param tables
-#include <param/param.hpp>
+#include "params.hpp"
 
 #include "names.hpp"
 #include "player_stats.hpp"
@@ -96,7 +95,7 @@ std::vector<FlipEntry> g_flip_rows;
 
 void flip_all(bool use_int) {
     for (auto& e : g_flip_rows) {
-        auto [row, ok] = from::param::AttackElementCorrectParam[e.id];
+        auto [row, ok] = omni::param::AttackElementCorrectParam[e.id];
         if (!ok) continue;
         OMNI_FLIP_COLUMN(row, e.snap, Magic, use_int);
         OMNI_FLIP_COLUMN(row, e.snap, Dark, use_int);
@@ -127,7 +126,7 @@ void apply_all(const Config& cfg) {
     std::set<int>      reinf_conflicted;
     std::set<int>      reinf_by_other;
 
-    for (auto [id, row] : from::param::EquipParamWeapon) {
+    for (auto [id, row] : omni::param::EquipParamWeapon) {
         const bool magic   = row.enableMagic;
         const bool miracle = row.enableMiracle;
         if (magic == miracle) { // neither (normal weapon) or both (already modded)
@@ -162,7 +161,7 @@ void apply_all(const Config& cfg) {
     // ---- pass 2: weapon-level edits ----
     int crossed = 0, mirrored = 0;
     for (auto& c : catalysts) {
-        auto [row, ok] = from::param::EquipParamWeapon[c.id];
+        auto [row, ok] = omni::param::EquipParamWeapon[c.id];
         if (!ok) continue;
         const bool staff = c.dir == Dir::MagicToDark;
 
@@ -203,7 +202,7 @@ void apply_all(const Config& cfg) {
     g_flip_rows.clear();
     int aec_patched = 0;
     for (auto& [aid, dir] : aec_by_catalyst) {
-        auto [row, ok] = from::param::AttackElementCorrectParam[aid];
+        auto [row, ok] = omni::param::AttackElementCorrectParam[aid];
         if (!ok) {
             flog("[WARN] AEC row %d missing -- skipped", aid);
             continue;
@@ -239,7 +238,7 @@ void apply_all(const Config& cfg) {
         for (int k = 0; k <= 25; ++k) {
             const int rid = base + k;
             if (!reinf_done.insert(rid).second) continue;
-            auto [row, ok] = from::param::ReinforceParamWeapon[rid];
+            auto [row, ok] = omni::param::ReinforceParamWeapon[rid];
             if (!ok) {
                 if (k == 0) flog("[WARN] reinforce row %d missing", rid);
                 break; // levels are contiguous -- past the end of this type

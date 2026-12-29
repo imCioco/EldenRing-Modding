@@ -29,7 +29,6 @@
 #include <vector>
 
 // libER
-#include <coresystem/cs_param.hpp>
 #include <param/param.hpp>
 
 #include "game_access.hpp"
@@ -242,8 +241,11 @@ void build_state(const IniConfig& cfg) {
     // Live talisman names/effects from the game's message repository (mod-aware).
     // Feed it the full live accessory id set -- it fingerprints the description
     // FMG slots by matching their resolving-string id sets against these ids.
+    auto* accessories = find_param_file(from::param::param_index::EquipParamAccessory,
+                                        "EQUIP_PARAM_ACCESSORY_ST");
+    auto* sp_effects = find_param_file(from::param::param_index::SpEffectParam, "SP_EFFECT_PARAM_ST");
     std::vector<int> all_ids;
-    for (auto [pid, row] : from::param::EquipParamAccessory) {
+    for (auto [pid, row] : ParamRows<from::paramdef::EQUIP_PARAM_ACCESSORY_ST>{accessories}) {
         (void)row;
         all_ids.push_back(static_cast<int>(pid));
     }
@@ -274,15 +276,12 @@ void build_state(const IniConfig& cfg) {
     // skipped when refCategory==1, which is a Bullet, not a SpEffect) -- and
     // `residentSpEffectId1..4` (a rarer "extra resident effect" slot). We take the
     // union so every talisman that references a real SpEffect resolves.
-    auto sp_exists = [](int id) -> bool {
-        if (id <= 0) return false;
-        auto [sr, sok] = from::param::SpEffectParam[id];
-        (void)sr;
-        return sok;
+    auto sp_exists = [&](int id) -> bool {
+        return id > 0 && find_param_row<from::paramdef::SP_EFFECT_PARAM_ST>(sp_effects, id);
     };
 
     int noeffect = 0, noname = 0, from_ref = 0, from_resident = 0, mod_added = 0;
-    for (auto [pid, row] : from::param::EquipParamAccessory) {
+    for (auto [pid, row] : ParamRows<from::paramdef::EQUIP_PARAM_ACCESSORY_ST>{accessories}) {
         Talisman t;
         t.accessory_id = static_cast<int>(pid);
         if (kBlacklistedAccessories.count(t.accessory_id)) continue; // cut content
@@ -990,6 +989,14 @@ DWORD WINAPI run(LPVOID) {
         if (!g_gamedataman_var)
             flog("[WARN] GameDataMan unresolved -- Progression Mode + per-character presets disabled");
 
+        g_worldchrman_variable = resolve_global_ptr(kWorldChrManAob, "WorldChrMan");
+        g_solo_param_repository_variable =
+            resolve_global_ptr(kSoloParamRepositoryAob, "SoloParamRepository");
+        if (!g_worldchrman_variable || !g_solo_param_repository_variable) {
+            flog("[ERROR] this game version could not be resolved -- the mod stays inactive");
+            return 0;
+        }
+
         // Load the per-character presets file into memory (worker-thread mirror).
         // GameDataMan is what get_character_name() reads through; without it the
         // key can't resolve and the mod stays on the global .ini selections.
@@ -1029,7 +1036,9 @@ DWORD WINAPI run(LPVOID) {
         }
 
         flog("waiting for params...");
-        from::CS::SoloParamRepository::wait_for_params(-1);
+        while (!find_param_file(from::param::param_index::EquipParamAccessory, "EQUIP_PARAM_ACCESSORY_ST") ||
+               !find_param_file(from::param::param_index::SpEffectParam, "SP_EFFECT_PARAM_ST"))
+            Sleep(50);
 
         // Compat mode: "params ready" is exactly when a code-patching mod like
         // erdGameTools starts applying its param edits and feature pokes -- the

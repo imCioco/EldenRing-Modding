@@ -1,12 +1,42 @@
 #include "game_access.hpp"
 #include "offsets.hpp"
 
+#include <cstring>
+
+#include <coresystem/cs_param.hpp>
+
 namespace cte {
 
 mem::Module g_mod;
 
+namespace {
+
+from::param::param_file* param_file_at(int table_index, const char* param_type) {
+    __try {
+        auto* repository =
+            *reinterpret_cast<from::CS::SoloParamRepository**>(g_solo_param_repository_variable);
+        if (!repository) return nullptr;
+        auto file = repository->get_param_file(from::param::param_index(table_index));
+        if (!file || std::strcmp(file.reference()->get_param_type(), param_type) != 0) return nullptr;
+        return file.reference();
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return nullptr;
+    }
+}
+
+} // namespace
+
+from::param::param_file* find_param_file(from::param::param_index compiled_index,
+                                         const char* param_type) {
+    if (!g_solo_param_repository_variable) return nullptr;
+    if (auto* file = param_file_at(static_cast<int>(compiled_index), param_type)) return file;
+    for (int table_index = 0; table_index < static_cast<int>(from::param::param_count); ++table_index)
+        if (auto* file = param_file_at(table_index, param_type)) return file;
+    return nullptr;
+}
+
 uintptr_t get_player_ins() {
-    const uintptr_t wcm = mem::deref(g_mod.base + kWorldChrManOffset);
+    const uintptr_t wcm = mem::deref(g_worldchrman_variable);
     if (!wcm) return 0;
     return mem::deref(wcm + kPlayerInsOffset);
 }

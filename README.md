@@ -18,6 +18,7 @@ Each mod edits param tables in memory at runtime — no `regulation.bin` edits.
 | [InfiniteWeaponBuffs](InfiniteWeaponBuffs/) | Makes every weapon buffable and sets buff durations (greases / spell buffs / consumables), incl. permanent. Optional buff stacking. |
 | [PersistentBuffs](PersistentBuffs/) | Keeps active buffs through **fast travel** and **death** (engine wipes them otherwise) by re-applying them at runtime. Optional per-weapon buff memory across weapon swaps / dual-wielding. |
 | [OmniCaster](OmniCaster/) | Let's you cast spells with any catalyst (seal/staff) and also allows scaling both sorceries & incants by the same weapon or by the highest stat. |
+| [LanternTorch](LanternTorch/) | Gives the Lantern the passive effect of the torch of your choice (Sentry's Torch, Beast-Repellent Torch, ...), light included. |
 
 See each mod's own `README.md` for configuration and install details.
 

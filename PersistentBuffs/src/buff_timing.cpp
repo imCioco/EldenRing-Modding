@@ -8,6 +8,7 @@
 
 #include <MinHook.h>
 
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <limits>
@@ -42,6 +43,11 @@ std::chrono::steady_clock::time_point g_prev_tick;
 // to the wall-clock + effectEndurance patch-around this mod shipped with.
 bool g_entry_layout_ok = false;
 
+// Set from the game's thread by detour_apply_speffect, consumed by the worker.
+// An atomic flag is sufficient: repeated rest applications before the next
+// 200 ms worker tick still describe one restore boundary.
+std::atomic<bool> g_grace_rest_event{false};
+
 TimingRec fresh_record(int id) {
     const auto* r = sp_row(id);
     const float total = (r && r->effectEndurance > 0.0f) ? r->effectEndurance : -1.0f;
@@ -66,6 +72,10 @@ ApplySpEffect_t g_apply_trampoline = nullptr;
 // remaining, never wrongly vetoes). See CLAUDE.md "Buff timing & expiry".
 void detour_apply_speffect(void* chr_ins, int sp_effect_id, char unk) {
     const uintptr_t player = get_player_ins();
+    if (player && chr_ins == reinterpret_cast<void*>(player) &&
+        sp_effect_id == kGraceRestSpEffectId) {
+        g_grace_rest_event.store(true, std::memory_order_release);
+    }
     if (player && chr_ins == reinterpret_cast<void*>(player) &&
         is_persistable(sp_effect_id)) {
         {
@@ -280,6 +290,10 @@ bool apply_persisted(uintptr_t player, int id) {
         g_expect_reappear[id] = kExpectReappearTicks;
     }
     return true;
+}
+
+bool timing_consume_grace_rest_event() {
+    return g_grace_rest_event.exchange(false, std::memory_order_acq_rel);
 }
 
 void timing_install_hook() {

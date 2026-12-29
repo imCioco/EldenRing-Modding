@@ -144,4 +144,4 @@ entering apply loop (2 talisman(s))
 applied SpEffect ... (Erdtree's Favor +2)
 ```
 
-If the log says the `ApplySpEffect` AOB wasn't found (or matched multiple sites), the signature has drifted for your game version and needs updating in `src/offsets.hpp`. If a talisman resolves to `0 effect(s)` or "not in this regulation", that row is empty or belongs to DLC you don't own.
+The mod isn't tied to one game patch: every game address it uses (`WorldChrMan`, `SoloParamRepository`, `GameDataMan`, the SpEffect functions, the message repository) is found by signature at startup, and each param table is confirmed by its own type name, so the same DLL works on 1.16 through 1.17.2. If the log says an AOB wasn't found (or matched multiple sites), that signature has drifted for your game version and needs updating in `src/offsets.hpp`; when `WorldChrMan` or `SoloParamRepository` can't be resolved the mod stays inactive instead of guessing. If a talisman resolves to `0 effect(s)` or "not in this regulation", that row is empty or belongs to DLC you don't own.

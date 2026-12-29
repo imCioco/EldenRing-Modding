@@ -5,6 +5,12 @@
 
 namespace pb {
 
+// The engine applies this system effect when the player rests at a Site of
+// Grace. Physick effects are a vanilla exception to the usual "rest keeps
+// buffs" behavior, so the ApplySpEffect hook uses it as a precise restore
+// signal even though the effect itself is never persistable.
+constexpr int kGraceRestSpEffectId = 100690;
+
 // ---- buff timing memory (wall-clock) ------------------------------------
 // Tracks how long each persistable buff has been active so the mod knows its
 // remaining duration at all times. A buff's clock advances ONLY while its id
@@ -43,6 +49,10 @@ void timing_prune_expired(std::vector<int>& remembered);
 // keeps its clock. Remaining-time + power restore are core behavior (the old
 // .ini toggles are gone). Returns true if applied.
 bool apply_persisted(uintptr_t player, int id);
+
+// Consume one Site-of-Grace rest signal observed by the ApplySpEffect hook.
+// The raw active-effect list is also checked by main.cpp as a no-hook fallback.
+bool timing_consume_grace_rest_event();
 
 // MinHook ApplySpEffect so a recast of a STILL-ACTIVE buff resets its clock
 // to the full duration (presence-based tracking can't see it -- the id never

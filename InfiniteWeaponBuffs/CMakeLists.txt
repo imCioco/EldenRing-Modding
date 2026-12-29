@@ -20,6 +20,7 @@ add_subdirectory("external/libER" "libER")
 # loose files next to the DLL. Loose <ParamName>.txt files next to the DLL still
 # work as overrides/extensions (overhaul mods whose ids Paramdex doesn't know).
 set(PARAMDEX_ER_NAMES "${CMAKE_CURRENT_SOURCE_DIR}/external/Paramdex/ER/Names")
+set(PROJECT_ER_NAMES "${CMAKE_CURRENT_SOURCE_DIR}/names")
 set(GENERATED_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
 function(embed_names txt inc var)
     add_custom_command(
@@ -34,9 +35,24 @@ function(embed_names txt inc var)
         COMMENT "Embedding Paramdex ${txt}"
     )
 endfunction()
+function(embed_project_names txt inc var)
+    add_custom_command(
+        OUTPUT "${GENERATED_DIR}/${inc}"
+        COMMAND ${CMAKE_COMMAND}
+                -DINPUT=${PROJECT_ER_NAMES}/${txt}
+                -DOUTPUT=${GENERATED_DIR}/${inc}
+                -DVAR=${var}
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_names.cmake
+        DEPENDS "${PROJECT_ER_NAMES}/${txt}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_names.cmake"
+        COMMENT "Embedding project name supplements: ${txt}"
+    )
+endfunction()
 embed_names(SpEffectParam.txt    speffect_names.inc kSpEffectNamesTxt)
 embed_names(EquipParamGoods.txt  goods_names.inc    kGoodsNamesTxt)
 embed_names(Magic.txt            magic_names.inc    kMagicNamesTxt)
+embed_project_names(SpEffectParam.txt supplemental_speffect_names.inc kSupplementalSpEffectNamesTxt)
+embed_project_names(EquipParamGoods.txt supplemental_goods_names.inc kSupplementalGoodsNamesTxt)
 
 add_library(${PROJECT_NAME} SHARED
     src/ini.hpp
@@ -62,6 +78,8 @@ add_library(${PROJECT_NAME} SHARED
     "${GENERATED_DIR}/speffect_names.inc"
     "${GENERATED_DIR}/goods_names.inc"
     "${GENERATED_DIR}/magic_names.inc"
+    "${GENERATED_DIR}/supplemental_speffect_names.inc"
+    "${GENERATED_DIR}/supplemental_goods_names.inc"
 )
 
 target_include_directories(${PROJECT_NAME} PRIVATE src "${GENERATED_DIR}")

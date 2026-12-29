@@ -62,7 +62,7 @@ inline const std::vector<int> kAshOfWarBuffSpEffectsBuiltin = {
     1721, 1723,                   // Dark Moon Greatsword (frost/magic enchant)
     1730, 1732,                   // Golden Vow / Golden Great Arrow
     1755, 1758,                   // Seppuku (damage/bleed buff)
-    1765, 1766, 1767,             // Assassin's Gambit
+    1766, 1767,                   // Assassin's Gambit (1765 is its 0.1s HP cost)
     1776, 1778,                   // Flaming Strike (fire enchant)
     1791, 1793,                   // Eclipse Shotel (holy/blight enchant)
     1806, 1808,                   // Ruinous Ghostflame (frost/magic enchant)
@@ -75,6 +75,15 @@ inline const std::vector<int> kAshOfWarBuffSpEffectsBuiltin = {
     1870, 1871,                   // Shared Order (self + allies)
     1881, 1883,                   // Sword of St. Trina (sleep enchant)
     1891, 1893,                   // Ice Lightning Sword (frost/lightning enchant)
+    // Shadow of the Erdtree weapon-skill buffs. Several skills have multiple
+    // strength/hand variants; every finite buff row is included, while their
+    // hit payloads and costs remain absent.
+    20000891, 20000896,                           // Flame Skewer
+    20000901, 20000903, 20000906, 20000908,       // Shriek of Sorrow tiers 1-2
+    20000921, 20000923, 20000926, 20000928,       // Shriek of Sorrow tiers 3-4
+    20000961, 20000966,                           // Flame Spear
+    20001011, 20001016,                           // Mists of Eternal Sleep
+    20001031, 20001033,                           // Ghostflame Call
 };
 
 // ---- dual-wield off-hand mirror: weapon-art enchant pairs ----
@@ -99,7 +108,13 @@ inline const HandPair kDualWieldArtPairsBuiltin[] = {
     { 1821, 1823 },            // Cragblade
     { 1891, 1893 },            // Ice Lightning Sword
     { 20000891, 20000896 },    // Flame Skewer
+    { 20000901, 20000906 },    // Shriek of Sorrow (tier 1)
+    { 20000903, 20000908 },    // Shriek of Sorrow (tier 2)
+    { 20000921, 20000926 },    // Shriek of Sorrow (tier 3)
+    { 20000923, 20000928 },    // Shriek of Sorrow (tier 4)
     { 20000961, 20000966 },    // Flame Spear
+    { 20001011, 20001016 },    // Mists of Eternal Sleep
+    { 20001031, 20001033 },    // Ghostflame Call
 };
 
 // Sort groups (EquipParamGoods.sortGroupId) we treat as categories.
@@ -114,6 +129,14 @@ constexpr int kSortGroupConsumable = 20; // buff/heal foods, livers, boluses...
 // affected?" report). Verified in the vanilla regulation: all 561 goodsType-7
 // rows are spirit summons, none are buff consumables -> safe to exclude wholesale.
 constexpr int kGoodsTypeSpiritSummon = 7;
+
+// EquipParamGoods.goodsType == 10 = Flask of Wondrous Physick tears. Keep
+// these out of the broad consumables pass so the flask has its own duration
+// controls. The three short, balance-sensitive tears get individual overrides.
+constexpr int kGoodsTypePhysickTear = 10;
+constexpr int kLeadenHardtearSpEffect       = 3519;
+constexpr int kCeruleanHiddenTearSpEffect  = 511060;
+constexpr int kViridianHiddenTearSpEffect  = 102360;
 
 // Guard against pathological / cyclic SpEffect chains.
 constexpr int kChainMaxDepth = 8;

@@ -26,6 +26,10 @@ add_custom_command(
 
 add_library(${PROJECT_NAME} SHARED
     src/main.cpp
+    src/game_build.cpp
+    src/game_build.hpp
+    src/param_layout.hpp
+    src/params.hpp
     src/scaling.cpp
     src/scaling.hpp
     src/requirements.cpp

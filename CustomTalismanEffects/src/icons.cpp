@@ -2,8 +2,9 @@
 
 #include <unordered_map>
 
-// libER
 #include <param/param.hpp>
+
+#include "game_access.hpp"
 
 namespace cte {
 namespace icons {
@@ -14,12 +15,12 @@ constexpr int kNoIcon = -1; // Paramdex: iconId, -1 == no icon needed
 // SpEffect id -> the row's ORIGINAL iconId. Only rows we actually changed.
 std::unordered_map<int, int> g_patched;
 
-// Looked up every call rather than cached: operator[] binary-searches the table
-// the game CURRENTLY has loaded, so a param reload can't dangle a row pointer.
+// Looked up every call rather than cached: this binary-searches the table the
+// game CURRENTLY has loaded, so a param reload can't dangle a row pointer.
 from::paramdef::SP_EFFECT_PARAM_ST* row(int id) {
     if (id <= 0) return nullptr;
-    auto [r, ok] = from::param::SpEffectParam[id];
-    return ok ? &r : nullptr;
+    return find_param_row<from::paramdef::SP_EFFECT_PARAM_ST>(
+        find_param_file(from::param::param_index::SpEffectParam, "SP_EFFECT_PARAM_ST"), id);
 }
 
 } // namespace

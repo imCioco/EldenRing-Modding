@@ -1,0 +1,29 @@
+4420 [Tear] Unused Physick Test Effect
+102380 [Incantation] The Flame of Frenzy - Cast Helper
+501180 [Item] Holyproof Dried Liver - Holy Damage Negation
+1490091 [Spell] Briars of Sin - HP Recovery Helper
+1491091 [Spell] Briars of Punishment - HP Recovery Helper
+1697010 [NPC: Incantation] Vyke's Dragonbolt - Lightning Weapon Buff
+1709001 [Incantation] Greyoll's Roar - Cast Helper
+1730001 [Incantation] Inescapable Frenzy - Madness/Damage Payload 1
+1730002 [Incantation] Inescapable Frenzy - Madness/Damage Payload 2
+1731002 [Incantation] The Flame of Frenzy - Self Madness 1
+1731003 [Incantation] The Flame of Frenzy - Self Madness 2
+1732002 [Incantation] Frenzied Burst - Self Madness 1
+1732003 [Incantation] Frenzied Burst - Self Madness 2
+20000891 [Weapon] Flame Skewer - Fire Buff (Right)
+20000896 [Weapon] Flame Skewer - Fire Buff (Left)
+20000901 [Weapon] Shriek of Sorrow - Attack Buff (Right, Tier 1)
+20000903 [Weapon] Shriek of Sorrow - Attack Buff (Right, Tier 2)
+20000906 [Weapon] Shriek of Sorrow - Attack Buff (Left, Tier 1)
+20000908 [Weapon] Shriek of Sorrow - Attack Buff (Left, Tier 2)
+20000921 [Weapon] Shriek of Sorrow - Attack Buff (Right, Tier 3)
+20000923 [Weapon] Shriek of Sorrow - Attack Buff (Right, Tier 4)
+20000926 [Weapon] Shriek of Sorrow - Attack Buff (Left, Tier 3)
+20000928 [Weapon] Shriek of Sorrow - Attack Buff (Left, Tier 4)
+20000961 [Weapon] Flame Spear - Fire Buff (Right)
+20000966 [Weapon] Flame Spear - Fire Buff (Left)
+20001011 [Weapon] Mists of Eternal Sleep - Sleep Buff (Right)
+20001016 [Weapon] Mists of Eternal Sleep - Sleep Buff (Left)
+20001031 [Weapon] Ghostflame Call - Frost/Magic Buff (Right)
+20001033 [Weapon] Ghostflame Call - Frost/Magic Buff (Left)

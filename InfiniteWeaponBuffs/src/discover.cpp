@@ -84,6 +84,9 @@ void dump_candidates(const std::unordered_set<int>& extraGoods,
             static_cast<int>(row.sortGroupId) == kSortGroupConsumable ||
             extraGoods.count(static_cast<int>(id));
         if (!inScope) continue;
+        // Report Physick tears in their own section below.
+        if (static_cast<int>(row.goodsType) == kGoodsTypePhysickTear)
+            continue;
         // Spirit summon ashes (goodsType 7) sort in group 20 but aren't buffs.
         if (static_cast<int>(row.goodsType) == kGoodsTypeSpiritSummon &&
             !extraGoods.count(static_cast<int>(id)))
@@ -102,6 +105,23 @@ void dump_candidates(const std::unordered_set<int>& extraGoods,
     }
     flog("discover: %d consumable goods in scope", cn);
 
+    // --- Flask of Wondrous Physick --------------------------
+    // Resolve only each tear's direct/main effect, matching the apply pass;
+    // short replace/cycle helpers are intentionally not duration-patched.
+    flog("discover: ---- PHYSICK TEARS (goodsType 10; direct effects only) ----");
+    int pn = 0;
+    for (auto [id, row] : from::param::EquipParamGoods) {
+        if (static_cast<int>(row.goodsType) != kGoodsTypePhysickTear)
+            continue;
+        std::vector<int> entries;
+        gather_goods_entry_speffects(row, entries);
+        flog("physick goods=%d refs=[%d,%d] -> %s",
+             static_cast<int>(id), row.refId_default, row.refId_1,
+             resolved(entries, false).c_str());
+        ++pn;
+    }
+    flog("discover: %d Physick tear goods", pn);
+
     // --- potential misses -----------------------------------
     // Goods NOT in any category that still reach a self/player timed buff:
     // candidates we currently skip. Only effects lasting >= kMissDurFloor are
@@ -112,6 +132,7 @@ void dump_candidates(const std::unordered_set<int>& extraGoods,
     int mn = 0;
     for (auto [id, row] : from::param::EquipParamGoods) {
         if (is_grease(row)) continue;
+        if (static_cast<int>(row.goodsType) == kGoodsTypePhysickTear) continue;
         if (static_cast<int>(row.sortGroupId) == kSortGroupConsumable) continue;
         if (extraGoods.count(static_cast<int>(id))) continue;
         if (row.isSummonHorse || horseGoods.count(static_cast<int>(id))) continue;

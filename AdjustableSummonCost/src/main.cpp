@@ -18,7 +18,9 @@
 
 #include <cmath>
 #include <cstdarg>
+#include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <exception>
 #include <fstream>
 #include <iostream>
@@ -26,9 +28,7 @@
 #include <string>
 #include <vector>
 
-// libER: wait_for_params
 #include <coresystem/cs_param.hpp>
-// libER: from::param::EquipParamGoods
 #include <param/param.hpp>
 
 #include "ini.hpp"
@@ -90,6 +90,83 @@ void flog(const char* fmt, ...) {
     log_line(buf);
 }
 
+// Loads the SoloParamRepository pointer into rcx; unique in every build from 1.16 through 1.17.2.
+constexpr const char* kSoloParamRepositoryPattern =
+    "48 8B 0D ?? ?? ?? ?? 48 85 C9 0F 84 ?? ?? ?? ?? 45 33 C0 BA 8E 00 00 00";
+constexpr ULONGLONG kParamWaitMilliseconds = 10 * 60 * 1000;
+
+uintptr_t find_solo_param_repository_variable() {
+    std::vector<int> pattern;
+    std::istringstream tokens(kSoloParamRepositoryPattern);
+    for (std::string token; tokens >> token;)
+        pattern.push_back(token == "??" ? -1 : std::stoi(token, nullptr, 16));
+
+    const auto* image = reinterpret_cast<const uint8_t*>(GetModuleHandleW(nullptr));
+    const auto* headers = reinterpret_cast<const IMAGE_NT_HEADERS*>(
+        image + reinterpret_cast<const IMAGE_DOS_HEADER*>(image)->e_lfanew);
+    const IMAGE_SECTION_HEADER* section = IMAGE_FIRST_SECTION(headers);
+    const uint8_t* match = nullptr;
+    for (WORD sectionIndex = 0; sectionIndex < headers->FileHeader.NumberOfSections; ++sectionIndex, ++section) {
+        if (!(section->Characteristics & IMAGE_SCN_CNT_CODE) || section->Misc.VirtualSize < pattern.size())
+            continue;
+        const uint8_t* sectionStart = image + section->VirtualAddress;
+        const uint8_t* lastStart = sectionStart + section->Misc.VirtualSize - pattern.size();
+        for (const uint8_t* candidate = sectionStart; candidate <= lastStart; ++candidate) {
+            size_t matched = 0;
+            while (matched < pattern.size() &&
+                   (pattern[matched] < 0 || candidate[matched] == pattern[matched]))
+                ++matched;
+            if (matched < pattern.size()) continue;
+            if (match) return 0;
+            match = candidate;
+        }
+    }
+    if (!match) return 0;
+    int32_t displacement = 0;
+    std::memcpy(&displacement, match + 3, sizeof(displacement));
+    return reinterpret_cast<uintptr_t>(match + 7 + displacement);
+}
+
+// Guarded end to end, and the table must carry the expected paramdef type,
+// so a wrong address or an unloaded table reads as "not there" instead of crashing.
+from::param::param_file* param_file_at(uintptr_t repositoryVariable, int tableIndex, const char* paramType) {
+    __try {
+        auto* repository = *reinterpret_cast<from::CS::SoloParamRepository**>(repositoryVariable);
+        if (!repository) return nullptr;
+        auto file = repository->get_param_file(from::param::param_index(tableIndex));
+        if (!file || std::strcmp(file.reference()->get_param_type(), paramType) != 0) return nullptr;
+        return file.reference();
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return nullptr;
+    }
+}
+
+// libER's index first (BehaviorParam and BehaviorParam_PC share one type), then every index.
+from::param::param_file* wait_for_param_file(uintptr_t repositoryVariable,
+                                             from::param::param_index compiledIndex,
+                                             const char* paramType) {
+    const ULONGLONG deadline = GetTickCount64() + kParamWaitMilliseconds;
+    do {
+        if (auto* file = param_file_at(repositoryVariable, static_cast<int>(compiledIndex), paramType))
+            return file;
+        for (int tableIndex = 0; tableIndex < static_cast<int>(from::param::param_count); ++tableIndex)
+            if (auto* file = param_file_at(repositoryVariable, tableIndex, paramType))
+                return file;
+        Sleep(50);
+    } while (GetTickCount64() < deadline);
+    flog("[ERROR] the %s table never appeared in the param repository", paramType);
+    return nullptr;
+}
+
+template <typename Row>
+struct ParamRows {
+    from::param::param_file* file;
+    from::param::param_iterator<Row> begin() const { return from::param::param_iterator<Row>(*file, 0); }
+    from::param::param_iterator<Row> end() const {
+        return from::param::param_iterator<Row>(*file, file->row_count);
+    }
+};
+
 // ---- "7,8" -> {7, 8} ----------------------------------------
 std::vector<int> parse_int_list(const std::string& spec) {
     std::vector<int> out;
@@ -113,7 +190,7 @@ short divide_cost(short cost, float divisor, int minCost) {
     return static_cast<short>(v);
 }
 
-void apply(const Ini& ini) {
+void apply(const Ini& ini, from::param::param_file* goods) {
     const float divisor = ini.get_float("summons", "divisor", 1.0f);
     const std::vector<int> summonTypes =
         parse_int_list(ini.get_string("advanced", "summon_goods_types", "7,8"));
@@ -135,7 +212,7 @@ void apply(const Ini& ini) {
     };
 
     int fpChanged = 0, hpChanged = 0, summonsSeen = 0;
-    for (auto [id, row] : from::param::EquipParamGoods) {
+    for (auto [id, row] : ParamRows<from::paramdef::EQUIP_PARAM_GOODS_ST>{goods}) {
         if (!is_summon(static_cast<int>(row.goodsType))) continue;
 
         const short oldMP = row.consumeMP;
@@ -179,10 +256,21 @@ DWORD WINAPI run(LPVOID) {
                 : "[WARN] .ini not found next to the DLL; using defaults");
 
     try {
-        flog("waiting for params...");
-        from::CS::SoloParamRepository::wait_for_params(-1);
+        const uintptr_t repositoryVariable = find_solo_param_repository_variable();
+        if (!repositoryVariable) {
+            flog("[ERROR] the SoloParamRepository signature is missing or not unique in this game version; nothing changed");
+            return 0;
+        }
+        flog("SoloParamRepository at RVA 0x%llX -- waiting for params...",
+             static_cast<unsigned long long>(repositoryVariable -
+                                             reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr))));
+        auto* goods = wait_for_param_file(repositoryVariable, from::param::param_index::EquipParamGoods, "EQUIP_PARAM_GOODS_ST");
+        if (!goods) {
+            flog("[ERROR] nothing changed");
+            return 0;
+        }
         flog("params ready -- applying edits");
-        apply(ini);
+        apply(ini, goods);
         flog("done.");
     } catch (const std::exception& e) {
         flog("[ERROR] exception: %s", e.what());

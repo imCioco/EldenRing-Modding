@@ -12,7 +12,7 @@
 namespace pb {
 
 // Mod version -- logged in the startup banner and stamped into the healed .ini.
-inline constexpr const char* kModVersion = "1.35";
+inline constexpr const char* kModVersion = "1.36";
 
 extern HINSTANCE g_hinst;
 extern bool      g_debug;
@@ -137,8 +137,8 @@ extern std::unordered_set<int> g_force_persist;
 // ([persistence] never_persist_ids). Checked right after force/always.
 extern std::unordered_set<int> g_never_persist;
 // Persist Flask of Wondrous Physick tear effects ([persistence]
-// persist_physick_tears, default on). Tear-sourced SpEffects are tagged at
-// discovery time (EquipParamGoods.goodsType == 10 "Wondrous Physick Tear");
+// persist_physick_tears, default on). Tear-sourced SpEffects are tagged from
+// goods chains plus the embedded Paramdex "[Tear]" family fallback;
 // with the option off they're dropped like never_persist ids -- except that
 // force_persist_ids can still rescue an individual tear id. Was previously
 // only opt-out-able via never_persist_ids.

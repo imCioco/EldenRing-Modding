@@ -24,6 +24,7 @@ logs/
 # Internal notes / scratch markdown -- keep only README.md files in the repo
 *.md
 !README.md
+!OmniCaster/docs/ELDEN_RING_1.17.0_AUDIT.md
 
 # python venv
 venv/

@@ -40,7 +40,17 @@ active SpEffects regardless of their duration.
   `(system)` walls (talismans, armor passives, …) — only drops you configured
   yourself (`never_persist_ids`, physick/great-rune switches) are reported.
 
-### What's new in 1.32 (in-game verification pending)
+### What's new in 1.36 (in-game verification pending)
+
+- **Expanded Physick compatibility**: every vanilla/DLC `[Tear]` SpEffect is
+  recognized even when the native Physick executor reaches it through Behavior,
+  Bullet, SFX, or special-case logic. Physick effects are restored after resting
+  at a Site of Grace as well as after death and fast travel, including mixtures
+  created by `ExpandedRunePhysickSlots`.
+- The shipped and release INIs now actually enable `persist_physick_tears = 1`,
+  matching the code default and the documentation.
+
+### What's new in 1.32
 
 - **Lantern fix**: the Lantern light no longer stays lost after death — the mod
   now relights it on respawn like any other stripped effect.
@@ -108,8 +118,9 @@ can never break it permanently.
 keep_after_fast_travel = 1
 keep_after_death       = 1
 
-; Flask of Wondrous Physick tear effects: keep them through death/fast travel
-; like any other buff. Set to 0 if you consider that cheating.
+; Flask of Wondrous Physick tear effects: keep them through resting, death and
+; fast travel. Supports mixtures from ExpandedRunePhysickSlots. Set to 0 for
+; vanilla tear-clearing behavior.
 persist_physick_tears = 1
 
 ; Only genuine stat buffs are persisted; system/state effects are auto-filtered.

@@ -512,14 +512,23 @@ std::vector<ObservedSwapchain> g_observed_swapchains;
 std::vector<ColorObservation> g_color_observations;
 uint64_t g_primary_generation = 0;
 HWND g_primary_hwnd = nullptr;
-uint64_t g_color_unknown_logged_generation = 0;
 // Diagnostics for the otherwise-silent shadow-to-primary path.  All are
-// written only under g_render_mutex.
-uint64_t g_present_reached_logged_generation = 0;
-uint64_t g_describe_reject_logged_generation = 0;
-const char* g_describe_reject_reason = nullptr;
+// written only under g_render_mutex. Keep state per generation: wrappers can
+// legitimately present two nested swapchain instances in alternation, so a
+// single "last logged generation" oscillates and writes on every Present.
+struct GenerationDiagnostics {
+    uint64_t generation = 0;
+    uint64_t last_seen_ms = 0;
+    const char* validation_reason = nullptr;
+    bool present_reached_logged = false;
+    bool validation_rejected = false;
+    bool queue_missing_logged = false;
+    bool color_unknown_logged = false;
+};
+constexpr size_t kMaximumGenerationDiagnostics = 16;
+std::array<GenerationDiagnostics, kMaximumGenerationDiagnostics>
+    g_generation_diagnostics{};
 const char* g_primary_block_reason = nullptr;
-uint64_t g_queue_missing_logged_generation = 0;
 std::unique_ptr<d3d12::Session> g_session;
 struct PendingCompositedBuffer {
     uint64_t generation = 0;
@@ -529,6 +538,30 @@ PendingCompositedBuffer g_pending_composited_buffer;
 constexpr size_t kMaximumRetiredSessionsPerPresent = 3;
 using RetiredSessions = std::array<std::unique_ptr<d3d12::Session>,
                                    kMaximumRetiredSessionsPerPresent>;
+
+GenerationDiagnostics& diagnostics_for_generation(
+    uint64_t generation) noexcept {
+    GenerationDiagnostics* available = nullptr;
+    for (auto& item : g_generation_diagnostics) {
+        if (item.generation == generation) {
+            item.last_seen_ms = now_ticks();
+            return item;
+        }
+        if (!item.generation && !available) available = &item;
+    }
+    if (!available) {
+        available = &*std::min_element(
+            g_generation_diagnostics.begin(), g_generation_diagnostics.end(),
+            [](const GenerationDiagnostics& a,
+               const GenerationDiagnostics& b) {
+                return a.last_seen_ms < b.last_seen_ms;
+            });
+    }
+    *available = {};
+    available->generation = generation;
+    available->last_seen_ms = now_ticks();
+    return *available;
+}
 
 void retire_current_session(RetiredSessions& retired,
                             size_t& retired_count) noexcept {
@@ -1142,12 +1175,14 @@ void before_present_impl(IDXGISwapChain* base,
 
     const uint64_t call_generation = dxgi_shadow::generation_token(base);
     if (!call_generation) return;
+    GenerationDiagnostics& diagnostics =
+        diagnostics_for_generation(call_generation);
 
     // The single most valuable line in the backend log: it splits "our vtable
     // shadow is never invoked" (line absent) from "our validation rejects the
     // chain" (line present, followed by a reject reason).
-    if (g_present_reached_logged_generation != call_generation) {
-        g_present_reached_logged_generation = call_generation;
+    if (!diagnostics.present_reached_logged) {
+        diagnostics.present_reached_logged = true;
         flog("[overlay-v2] shadowed Present reached CustomTalismanEffects for generation %llu",
              static_cast<unsigned long long>(call_generation));
     }
@@ -1190,18 +1225,19 @@ void before_present_impl(IDXGISwapChain* base,
     const char* describe_reason = nullptr;
     if (!describe_swapchain(base, swapchain3, device, generation, device_id,
                             hwnd, desc, describe_reason)) {
-        if (g_describe_reject_logged_generation != call_generation ||
-            g_describe_reject_reason != describe_reason) {
-            g_describe_reject_logged_generation = call_generation;
-            g_describe_reject_reason = describe_reason;
+        if (!diagnostics.validation_rejected ||
+            diagnostics.validation_reason != describe_reason) {
+            diagnostics.validation_rejected = true;
+            diagnostics.validation_reason = describe_reason;
             flog("[overlay-v2] swapchain validation rejected generation %llu: %s",
                  static_cast<unsigned long long>(call_generation),
                  describe_reason ? describe_reason : "unknown");
         }
         return;
     }
-    if (g_describe_reject_reason) {
-        g_describe_reject_reason = nullptr;
+    if (diagnostics.validation_rejected) {
+        diagnostics.validation_rejected = false;
+        diagnostics.validation_reason = nullptr;
         flog("[overlay-v2] swapchain validation now passes for generation %llu",
              static_cast<unsigned long long>(call_generation));
     }
@@ -1211,8 +1247,8 @@ void before_present_impl(IDXGISwapChain* base,
     // queue supplied to CreateSwapChain* or ResizeBuffers1 is known.
     queue = queue_for_swapchain(generation, device_id);
     if (!queue) {
-        if (g_queue_missing_logged_generation != generation) {
-            g_queue_missing_logged_generation = generation;
+        if (!diagnostics.queue_missing_logged) {
+            diagnostics.queue_missing_logged = true;
             flog("[overlay-v2] no exact queue bound for generation %llu; "
                  "canvas stays unavailable",
                  static_cast<unsigned long long>(generation));
@@ -1250,8 +1286,8 @@ void before_present_impl(IDXGISwapChain* base,
                    color_known);
 
     if (!color_known) {
-        if (g_color_unknown_logged_generation != generation) {
-            g_color_unknown_logged_generation = generation;
+        if (!diagnostics.color_unknown_logged) {
+            diagnostics.color_unknown_logged = true;
             flog("[overlay-v2] primary color encoding is unverified (format %u); canvas remains unavailable",
                  static_cast<unsigned>(desc.Format));
         }
@@ -1716,7 +1752,7 @@ Present1Fn g_next_present1_observed = nullptr;
 ExecuteCommandListsFn g_next_execute_command_lists = nullptr;
 
 enum class AdoptionState : uint32_t {
-    Idle = 0,     // resident observers; collect only until creation succeeds
+    Idle = 0,     // never armed; zero overhead on the normal creation path
     Pending,      // observers active, waiting for a candidate + queue evidence
     Adopted,      // a live swapchain was shadowed and bound
     Failed,       // permanently ambiguous or unprovable; stay pass-through
@@ -2094,13 +2130,7 @@ EmbeddedQueueProbe probe_embedded_swapchain_queue(
 void STDMETHODCALLTYPE execute_command_lists_observer(
     ID3D12CommandQueue* queue, UINT count,
     ID3D12CommandList* const* lists) {
-    const AdoptionState state = adoption_state();
-    const bool collect_for_possible_adoption =
-        !g_stopping.load(std::memory_order_acquire) &&
-        (state == AdoptionState::Pending ||
-         (state == AdoptionState::Idle &&
-          !g_observed_creation.load(std::memory_order_acquire)));
-    if (collect_for_possible_adoption && queue) {
+    if (adoption_state() == AdoptionState::Pending && queue) {
         if (queue != g_tls_ecl_cached_pointer) {
             g_tls_ecl_cached_pointer = queue;
             g_tls_ecl_cached_slot = record_adoption_queue(queue);
@@ -2636,11 +2666,11 @@ bool install_adoption_observer_hooks(void* present_target,
     if (g_adoption_hooks_installed) return true;
     if (g_adoption_hook_install_failed) return false;
 
-    // hudhook installs the shared Present and ExecuteCommandLists hooks during
-    // bootstrap. Keeping CustomTalismanEffects's equivalents resident from the same early
-    // point avoids hot-patching a mature multi-overlay chain ten seconds into
-    // gameplay. They are observers only: normal rendering remains on the
-    // per-instance vtable shadow, and Idle is a pass-through atomic check.
+    // These process-wide hooks are a late-load fallback only. The normal
+    // creation path already has the exact queue and uses a per-instance
+    // swapchain shadow, so installing them eagerly adds a detour to every
+    // Present and ExecuteCommandLists call in the process for no benefit. It
+    // also needlessly joins the hook chains used by frame-generation tools.
     hooks::InstallLock install_lock;
     bool ok = true;
     ok &= queue_hook(present_target,
@@ -2718,6 +2748,14 @@ void log_patch_owner(const char* name, const char* patch_kind,
     HMODULE module = nullptr;
     wchar_t path[MAX_PATH]{};
     const wchar_t* base_name = L"unmapped memory";
+    MEMORY_BASIC_INFORMATION memory{};
+    if (destination &&
+        VirtualQuery(destination, &memory, sizeof(memory)) == sizeof(memory) &&
+        memory.State == MEM_COMMIT) {
+        // MinHook and similar libraries place executable relays in private
+        // VirtualAlloc pages. They are mapped and valid but have no HMODULE.
+        base_name = L"committed non-module memory (likely a hook relay)";
+    }
     if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
                                GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                            static_cast<LPCWSTR>(destination), &module) &&
@@ -2814,15 +2852,6 @@ bool install_hooks() {
         flog("[overlay-v2] [ERROR] DXGI/D3D12 hook target discovery failed");
         return false;
     }
-    // Resolve the standard shared method addresses before CustomTalismanEffects publishes
-    // any creation detour or per-instance shadow. This mirrors hudhook's dummy
-    // device/swapchain bootstrap and prevents our own hooks from contaminating
-    // the compatibility probe.
-    void* present_target = nullptr;
-    void* present1_target = nullptr;
-    void* execute_target = nullptr;
-    const bool observer_targets_resolved = resolve_adoption_targets(
-        &present_target, &present1_target, &execute_target);
     dxgi_shadow::Callbacks callbacks{};
     callbacks.before_present = &shadow_before_present;
     callbacks.after_present = &shadow_after_present;
@@ -2838,20 +2867,6 @@ bool install_hooks() {
         dxgi_shadow::clear_callbacks();
         flog("[overlay-v2] [ERROR] hook transaction failed; backend unavailable");
         return false;
-    }
-
-    if (observer_targets_resolved) {
-        if (install_adoption_observer_hooks(present_target, present1_target,
-                                            execute_target)) {
-            flog("[overlay-v2] resident Present/ExecuteCommandLists compatibility observers installed");
-        } else {
-            flog("[overlay-v2] [WARN] compatibility observer hook transaction failed; creation-path rendering remains active");
-        }
-    } else {
-        // Creation interception is still authoritative. A later arm_adoption()
-        // retries the probe in case device creation was only transiently
-        // unavailable during bootstrap.
-        flog("[overlay-v2] [WARN] compatibility observer probe unavailable at bootstrap; creation-path rendering remains active");
     }
 
     g_installed.store(true, std::memory_order_release);
@@ -3052,12 +3067,8 @@ void shutdown() {
         g_session_rebuild_pending = false;
         g_primary_generation = 0;
         g_primary_hwnd = nullptr;
-        g_color_unknown_logged_generation = 0;
-        g_present_reached_logged_generation = 0;
-        g_describe_reject_logged_generation = 0;
-        g_describe_reject_reason = nullptr;
+        g_generation_diagnostics = {};
         g_primary_block_reason = nullptr;
-        g_queue_missing_logged_generation = 0;
         g_resize_gate = {};
         g_color_gate = {};
         g_pending_composited_buffer = {};

@@ -3,7 +3,7 @@
 A native C++ DLL mod for Elden Ring that:
 
 1. **Makes every weapon buffable** — any grease or spell buff can be applied to any weapon.
-2. **Sets buff durations** — greases, spell buffs and consumable buffs last as long as you configure (including permanent), per category, via `InfiniteWeaponBuffs.ini`.
+2. **Sets buff durations** — greases, spell buffs, consumable buffs, Wondrous Physick tears and Ash-of-War buffs last as long as you configure (including permanent), per category, via `InfiniteWeaponBuffs.ini`.
 3. **Mirrors weapon buffs to both hands** (optional) — when dual-wielding, a grease or weapon-skill enchant applied to your main hand also lands on the off-hand weapon.
 
 It does this entirely by **rewriting param tables in memory at runtime** (via [libER](https://github.com/Dasaav-dsv/libER)). **No `regulation.bin` edit is involved.**
@@ -44,7 +44,8 @@ cmake -B build -A x64
 cmake --build build --config Release
 ```
 
-The Paramdex `ER/Names/*.txt` lists are embedded into the DLL at build time, so
+The Paramdex `ER/Names/*.txt` lists and project-owned `names/*.txt` supplements
+are embedded into the DLL at build time, so
 the log can print `1851:[Weapon] Oath of Vengeance - Damage Buff` instead of a
 bare id — no loose data files needed at runtime.
 
@@ -81,6 +82,11 @@ duration = infinite
 [consumables]
 duration = infinite
 extra_speffect_ids =     ; optional: raw SpEffect ids to extend directly
+[physick]
+duration = infinite      ; ordinary Wondrous Physick tears
+leaden_hardtear_duration      = 10
+cerulean_hidden_tear_duration = 10
+viridian_hidden_tear_duration = 15
 [ashes_of_war]
 duration = infinite
 speffect_ids =           ; optional: Ash-of-War buff SpEffect ids (see dump)
@@ -99,8 +105,9 @@ Categorization is code-driven from live param fields (no `goodsType` lists to ma
 
 - **Greases** = goods that enchant a weapon/shield (`EquipParamGoods.isEnhance` / `isShieldEnchant`) or sit in sort group `70`.
 - **Consumables** = buff/heal goods (`sortGroupId == 20`: Exalted Flesh, cured meats, livers, boluses…) plus an explicit `extra_goods` allowlist. The default allowlist already includes the DLC **Golden Vow** pot (`2003170`), which delivers its buff through a thrown bullet rather than a plain refId.
+- **Flask of Wondrous Physick** = tear goods (`goodsType == 10`), with a timer independent from consumables. Only each tear's main lifetime is extended; its short internal pulses keep their vanilla timing. **Leaden Hardtear**, **Cerulean Hidden Tear**, and **Viridian Hidden Tear** have individual duration options, defaulting to their vanilla 10 s, 10 s, and 15 s timers.
 - **Spell buffs** = SpEffects referenced by the `Magic` param. A spell reaches its buff either **directly** (self-only buffs like Flame Grant Me Strength put the SpEffect straight in a refId) or **through an area-effect bullet** (self+ally buffs like Golden Vow, Barrier of Gold, Rallying Standard and Blessing of the Erdtree apply the buff via an AoE that hits you and your allies). Both paths are followed — the second one is the fix for the long-standing "buffs that also help allies don't last" reports.
-- **Ashes of War** = a curated allowlist of weapon-skill buff SpEffect ids (built-in defaults + `[ashes_of_war] speffect_ids`). An activated skill's buff is applied through a behavior that can't be reached from the gem param (`SwordArtsParam` has no SpEffect/bullet ref), so a curated id list from soulsmods/Paramdex drives it. The defaults now aim to cover **every buff-granting Ash of War** — Roar, Endure, Determination, Royal Knight's Resolve, Golden Vow, War Cry, Braggart's Roar, Jellyfish Shield, **Oath of Vengeance**, Sacred/Shared Order, Last Rites, Barricade Shield, Assassin's Gambit, and the element weapon-enchant arts (Cragblade, Flaming Strike, Sacred Blade, Chilling/Poison Mist, Moonlight Greatsword, Ice Lightning Sword, …). Add any id via `speffect_ids` if a mod changes them or `dump=1` reports one MISSING.
+- **Ashes of War** = a curated allowlist of weapon-skill buff SpEffect ids (built-in defaults + `[ashes_of_war] speffect_ids`). An activated skill's buff is applied through a behavior that can't be reached from the gem param (`SwordArtsParam` has no SpEffect/bullet ref), so a curated id list drives it. The defaults cover vanilla and DLC buff-granting arts — including **Flame Skewer**, **Flame Spear**, **Shriek of Sorrow**, **Mists of Eternal Sleep**, **Ghostflame Call**, Roar, Endure, Determination, Royal Knight's Resolve, Golden Vow, War Cry, Braggart's Roar, Jellyfish Shield, Oath of Vengeance, Sacred/Shared Order, Last Rites, Barricade Shield, Assassin's Gambit, and the element weapon-enchant arts. Assassin's Gambit's 0.1-second HP cost is deliberately excluded while its two actual buffs are extended. Add any id via `speffect_ids` if a mod changes them or `dump=1` reports one MISSING.
 
 Allowlisted ids are applied directly (the curated list is trusted, so the debuff/target filter is skipped — an ash's timer row often carries no stat field of its own); only the id's own finite timer is required. **Engine system effects are always excluded** by an id blocklist (e.g. `9621` Roundtable "no-combat", animation/grace states, `4600` Wet), independent of struct fields, so they can never be made permanent.
 
@@ -121,7 +128,7 @@ One optional extra (**default off**). Only touches the buffs this mod already ma
 stacking_bonuses = 0     ; let buffs coexist instead of replacing each other
 ```
 
-- **`stacking_bonuses`** zeroes `SpEffectParam.spCategory`, removing the mutual-exclusion that makes some buffs replace one another — so you can stack buffs that normally can't coexist.
+- **`stacking_bonuses`** clears both `SpEffectParam.spCategory` (gameplay-effect mutual exclusion) and each managed buff's `SpEffectVfxParam.playCategory` (visual-effect mutual exclusion). This lets buffs coexist without losing category-controlled auras such as Barrier of Gold's blue surround.
 
 ### Experimental: dual-wield off-hand mirror
 
@@ -161,14 +168,14 @@ Every launch writes **`logs/InfiniteWeaponBuffs.log`** (a `logs/` subfolder next
 - `isEnhance set on N weapon rows` and `patched N ... SpEffectParam rows` → it worked; check in-game.
 
 ### Seeing exactly what got affected (`[logging] log_affected`)
-With `log_affected = 1` (default), the log lists **every buff the mod extends** by its Paramdex name, its new duration, and which grease / spell / ash / item reached it — e.g.:
+With `log_affected = 1` (default), the log lists **every buff the mod extends** by name, its new duration, and which grease / spell / ash / item reached it. Project-owned supplemental names fill DLC SpEffect gaps that upstream Paramdex still leaves blank. For example:
 
 ```
-    + 1851:[Weapon] Oath of Vengeance - Poise    -> infinite  (via ash-of-war allowlist)
-    + 2170:Fire Grease                           -> 600s      (via grease 2170:Fire Grease)
+1851:[Weapon] Oath of Vengeance - Poise extended to infinite (via ash-of-war allowlist)
+2170:Fire Grease extended to 600s (via grease 2170:Fire Grease)
 ```
 
-followed by a **NOT affected** block for buff-like effects it deliberately left alone (self-harmful debuffs), and the reminder that anything not listed isn't touched. So to check whether the mod affects a given spell/ash/item in-game, just grep the log for its name or id. (For an exhaustive dump of how every category resolves, use `[discover] dump = 1`.)
+followed by a **NOT affected** block for effects it deliberately leaves alone. Those lines state the concrete reason—such as HP loss/damage, status buildup, maximum-resource reduction, or increased damage taken—instead of only saying “debuff.” So to check whether the mod affects a given spell/ash/item in-game, just search the log for its name or id. (For an exhaustive dump of how every category resolves, use `[discover] dump = 1`.)
 
 ### ⚠️ libER symbol/version caveat
 libER resolves game functions from symbol tables baked in at compile time; libER's repo was last updated **2025-04-24**. If your game build (e.g. **1.16.2.0**) is newer than libER's symbols, the param calls can resolve to the wrong addresses — expect a hang at `waiting for params...`, a crash, or `0 rows` patched. If that happens, you need libER symbols updated for your game version (or pin the game to a version libER supports).

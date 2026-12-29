@@ -1,6 +1,12 @@
 OmniCaster — Seal Sorcery VFX Fix
 =================================
 
+Compatibility: audited against ELDEN RING 1.17.0 (2026-08-31).
+All 18 binders match the current vanilla assets outside the documented dummy
+poly additions and the offset/count metadata required to store them.
+The current packaged release is OmniCaster_VFXFix.zip. The .rar beside it is
+retained as a legacy pre-1.17.0 package.
+
 Copy this folder's "parts" directory into your loose-file mod directory.
 Keep the directory name: the installed files must be under "parts".
 

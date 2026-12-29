@@ -56,3 +56,5 @@ divisor=3.00: 412 summons with a cost -> FP changed on 405, HP changed on 7
 ```
 
 `FP changed on 0` would mean the `summon_goods_types` are wrong for your version — flip `log_each = 1` to inspect.
+
+The mod isn't tied to one game patch: it finds the param tables at runtime (a code signature for the param repository, then the table's own type name), so the same DLL works on 1.16 through 1.17.2. An `[ERROR]` line means they couldn't be found on this version, and nothing was changed.

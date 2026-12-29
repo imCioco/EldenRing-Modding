@@ -50,8 +50,10 @@
 #include "weapon_memory.hpp"
 #include "session_store.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <unordered_set>
 
 namespace pb {
 
@@ -79,6 +81,23 @@ void reapply(uintptr_t player, const std::vector<int>& ids) {
     }
     flog("reapply: restored %d buff(s), vetoed %d expired:%s",
          n, vetoed, applied.c_str());
+}
+
+// Grace resting only strips the Physick family. Re-enumerate after the settle
+// wait and apply only ids that are actually missing, so a rest signal arriving
+// just before the vanilla wipe cannot refresh effects that remained active.
+void reapply_missing(uintptr_t player, const std::vector<int>& ids) {
+    std::vector<int> current;
+    enumerate_speffects(player, current);
+    const std::unordered_set<int> active(current.begin(), current.end());
+    std::vector<int> missing;
+    for (int id : ids)
+        if (!active.count(id) && is_persistable(id)) missing.push_back(id);
+    if (missing.empty()) {
+        flog("grace rest: no Physick effects were missing after the settle wait");
+        return;
+    }
+    reapply(player, missing);
 }
 
 // ---- worker: poll player, remember buffs, re-apply after a wipe --------
@@ -165,6 +184,7 @@ DWORD WINAPI run(LPVOID) {
     bool frozen       = false;     // holding the pre-strip set through a death
     int  frozen_ticks = 0;
     bool was_death    = false;     // hp==0 seen this life -> next transition is a death
+    bool grace_rest_effect_present = false; // raw-list fallback rising edge
     std::string last_char_key;     // session: current character key ("" = none yet)
     int         save_ticks = 0;    // session: autosave counter
 
@@ -174,6 +194,17 @@ DWORD WINAPI run(LPVOID) {
         if (player) {
             enumerate_speffects(player, current);
             if (g_log_effects) { log_effect_changes(current); log_filter_changes(current); }
+
+            // The hook is precise even when the short-lived marker falls
+            // between polls. The raw list rising edge keeps grace persistence
+            // working if the ApplySpEffect hook could not be installed.
+            const bool grace_rest_effect_now =
+                std::find(current.begin(), current.end(), kGraceRestSpEffectId) !=
+                current.end();
+            const bool grace_rest_started =
+                timing_consume_grace_rest_event() ||
+                (grace_rest_effect_now && !grace_rest_effect_present);
+            grace_rest_effect_present = grace_rest_effect_now;
 
             std::vector<int> snap;
             for (int id : current)
@@ -196,6 +227,38 @@ DWORD WINAPI run(LPVOID) {
             // stale death-freeze snapshot can't resurrect them -- this is the
             // "expired 15s grease came back on fast travel" fix.
             timing_prune_expired(remembered);
+
+            bool handled_grace_rest = false;
+            if (had_player && !dead && grace_rest_started && g_persist_physick) {
+                std::vector<int> physick_before_rest;
+                for (int id : remembered)
+                    if (g_physick_effects.count(id) && !timing_is_expired(id))
+                        physick_before_rest.push_back(id);
+
+                if (!physick_before_rest.empty()) {
+                    flog_section("SITE OF GRACE REST -- restoring Physick tears");
+                    flog("grace rest: holding %zu active Physick effect(s); "
+                         "settling %d ms before re-applying missing effects",
+                         physick_before_rest.size(), kReapplyDelayMs);
+                    if (kReapplyDelayMs > 0) Sleep(kReapplyDelayMs);
+                    const uintptr_t p = get_player_ins();
+                    if (p) {
+                        reapply_missing(p, physick_before_rest);
+
+                        // The snapshot at the top of this tick may have been
+                        // taken after the vanilla rest wipe. Keep the pre-rest
+                        // ids in remembered; the next poll reconciles them with
+                        // the freshly re-applied live list.
+                        std::unordered_set<int> have(snap.begin(), snap.end());
+                        for (int id : physick_before_rest)
+                            if (have.insert(id).second) snap.push_back(id);
+                        handled_grace_rest = true;
+                    } else {
+                        flog("grace rest: player vanished during settle; normal "
+                             "load/transition restore will retry");
+                    }
+                }
+            }
 
             if (!had_player) {
                 // Just (re)entered a playable state -> a load/fast-travel/respawn
@@ -286,6 +349,13 @@ DWORD WINAPI run(LPVOID) {
                 // tracks the new life from here.
                 weapon_memory_reset();
                 frozen = false; frozen_ticks = 0;
+            } else if (handled_grace_rest) {
+                // This is a live-player restore boundary, not a death and not
+                // a loadout change. Bypass the generic mass-drop heuristic so
+                // expanded mixtures cannot be misclassified as a death strip.
+                remembered = std::move(snap);
+                weapon_memory_reset();
+                frozen = false; frozen_ticks = 0;
             } else {
                 // Stable gameplay: handle weapon swaps, then update `remembered`
                 // with this tick's persistable buffs -- unless we're holding the
@@ -362,6 +432,10 @@ DWORD WINAPI run(LPVOID) {
                 session_save(last_char_key, remembered);
             }
         } else {
+            // Do not carry a grace marker across an actual warp/load. That path
+            // has its own full transition restore using remembered.
+            timing_consume_grace_rest_event();
+            grace_rest_effect_present = false;
             // Valid -> null edge: save once before the load screen, using the
             // CACHED key (PlayerGameData may already be gone). During a death
             // freeze `remembered` holds the pre-strip set -- exactly what we want

@@ -88,8 +88,9 @@ const SchemaKey kSchema[] = {
     { "persistence", "keep_after_death", "1",
       "Re-apply buffs after death/respawn. 1=on, 0=off." },
     { "persistence", "persist_physick_tears", "1",
-      "Keep Flask of Wondrous Physick tear effects through death/fast travel\n"
-      "like any other buff. Set to 0 if you consider that cheating.\n"
+      "Keep Flask of Wondrous Physick tear effects through resting, death and\n"
+      "fast travel. Compatible with expanded Physick slots. Set to 0 for\n"
+      "vanilla tear-clearing behavior.\n"
       "1=on, 0=off." },
     { "persistence", "force_persist_ids", "",
       "If you find any effect being disabled after death or travelling, you can\n"

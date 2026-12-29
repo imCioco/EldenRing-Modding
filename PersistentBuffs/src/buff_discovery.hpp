@@ -20,10 +20,11 @@ namespace pb {
 // is_persistable() (buff_filters.cpp) is the consumer of this set.
 extern std::unordered_set<int> g_tracked_speffects;
 
-// Subset of the consumable-sourced ids that came from a Flask of Wondrous
-// Physick crystal tear (EquipParamGoods.goodsType == 10). Lets [persistence]
-// persist_physick_tears drop tears as a group without touching other
-// consumables; force_persist_ids can still rescue an individual id.
+// Physick tear effect ids. Seeded from crystal-tear goods chains and completed
+// from Paramdex's "[Tear]" names because the native Physick executor also has
+// Behavior/Bullet/SFX/special-case paths that are not reachable from a goods
+// row. Lets [persistence] persist_physick_tears drop tears as a group without
+// touching other consumables; force_persist_ids can still rescue one id.
 extern std::unordered_set<int> g_physick_effects;
 
 // Populate the sets. Requires params to be loaded; call once from the worker

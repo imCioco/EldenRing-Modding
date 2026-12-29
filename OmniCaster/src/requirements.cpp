@@ -3,8 +3,7 @@
 #include <algorithm>
 #include <vector>
 
-// libER param tables
-#include <param/param.hpp>
+#include "params.hpp"
 
 #include "utils.hpp"
 
@@ -38,7 +37,7 @@ void snapshot_requirements(bool dump) {
     g_req_rows.clear();
 
     int spells = 0;
-    for (auto [id, row] : from::param::Magic) {
+    for (auto [id, row] : omni::param::Magic) {
         // Every Magic row is a sorcery or incantation; skip truly empty rows.
         const bool has_req = row.requirementIntellect || row.requirementFaith ||
                              row.requirementLuck;
@@ -68,7 +67,7 @@ void sync_requirements(bool use_int) {
     int rebaselined = 0, written = 0;
 
     for (auto& e : g_req_rows) {
-        auto [row, ok] = from::param::Magic[e.id];
+        auto [row, ok] = omni::param::Magic[e.id];
         if (!ok) continue;
 
         const unsigned char live_int = row.requirementIntellect;

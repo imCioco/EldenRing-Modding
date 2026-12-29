@@ -1,3 +1,18 @@
+CHANGES IMPLEMENTED (2026-08-10, ExpandedRunePhysickSlots compatibility) -- pending in-game verification:
+
+1. [user report] Physick effects selected through ExpandedRunePhysickSlots were
+   inconsistently lost on rest, death, and travel.
+   -> ROOT CAUSES: the shipped INI had persist_physick_tears=0; tear discovery
+      only followed EquipParamGoods links even though the native executor also
+      supports Behavior/Bullet/SFX/special-case tears; and grace resting never
+      nulls PlayerIns, so it did not enter PersistentBuffs' transition branch.
+   -> FIX: default/release INIs now enable the option; discovery completes the
+      goods-linked set from Paramdex's vanilla/DLC `[Tear]` family; and the
+      ApplySpEffect hook detects SpEffect 100690 (Resting at Grace), waits for
+      the vanilla wipe, then re-applies only missing, still-unexpired Physick
+      effects. The raw active list supplies a fallback when the hook is absent.
+      Normal combat removals do not trigger this restore path.
+
 CHANGES IMPLEMENTED (2026-07-22, buff-tracking/visibility) -- pending in-game verification:
 
 1. [user report] "buffs are not properly tracked in the persistent state file -- I can't

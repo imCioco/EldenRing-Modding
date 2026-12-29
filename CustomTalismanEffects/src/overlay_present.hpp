@@ -41,8 +41,8 @@ bool install_hooks();
 bool hooks_installed();
 
 // Late-load fallback: when the game created its swapchain before
-// install_hooks() could observe it (delayed loaders, injectors), this activates
-// resident pass-through Present observers that find the live swapchain,
+// install_hooks() could observe it (delayed loaders, injectors), this installs
+// pass-through Present observers that find the live swapchain,
 // install the same per-instance shadow on it, and bind its queue from DXGI, an
 // exact hudhook-compatible embedded-pointer match, or the conservative
 // single-direct-queue Elden Ring adapter. Anything ambiguous stays

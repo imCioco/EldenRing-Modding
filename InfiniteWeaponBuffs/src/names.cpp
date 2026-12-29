@@ -22,6 +22,8 @@ std::unordered_map<int, std::string> g_magic_names;     // Magic id -> name
 #include "speffect_names.inc" // kSpEffectNamesTxt / kSpEffectNamesTxtLen
 #include "goods_names.inc"    // kGoodsNamesTxt    / kGoodsNamesTxtLen
 #include "magic_names.inc"    // kMagicNamesTxt    / kMagicNamesTxtLen
+#include "supplemental_speffect_names.inc"
+#include "supplemental_goods_names.inc"
 
 // Parse a Paramdex names blob: lines of "<id> <name>" (UTF-8; BOM or malformed
 // lines are skipped). Entries overwrite existing map entries when `overlay`.
@@ -83,11 +85,21 @@ size_t load_names() {
     parse_names_blob(kSpEffectNamesTxt, kSpEffectNamesTxtLen, g_speffect_names, false);
     parse_names_blob(kGoodsNamesTxt,    kGoodsNamesTxtLen,    g_goods_names,    false);
     parse_names_blob(kMagicNamesTxt,    kMagicNamesTxtLen,    g_magic_names,    false);
+    // Project-owned corrections/additions for rows missing from upstream
+    // Paramdex (principally Shadow of the Erdtree SpEffects). Keep these in
+    // names/*.txt so updating the Paramdex submodule cannot erase them.
+    parse_names_blob(kSupplementalSpEffectNamesTxt,
+                     kSupplementalSpEffectNamesTxtLen,
+                     g_speffect_names, /*overlay=*/true);
+    parse_names_blob(kSupplementalGoodsNamesTxt,
+                     kSupplementalGoodsNamesTxtLen,
+                     g_goods_names, /*overlay=*/true);
     // Optional loose overrides next to the DLL (overhaul ids).
     overlay_loose(L"SpEffectParam.txt",  g_speffect_names);
     overlay_loose(L"EquipParamGoods.txt", g_goods_names);
     overlay_loose(L"Magic.txt",           g_magic_names);
-    flog("names: %zu SpEffect + %zu goods + %zu magic names loaded (Paramdex, embedded)",
+    flog("names: %zu SpEffect + %zu goods + %zu magic names loaded "
+         "(Paramdex + DLC supplements, embedded)",
          g_speffect_names.size(), g_goods_names.size(), g_magic_names.size());
     return g_speffect_names.size();
 }

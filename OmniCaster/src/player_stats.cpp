@@ -13,18 +13,11 @@
 namespace {
 
 mem::Module g_mod;
-uintptr_t g_gamedataman_var = 0; // diagnostic persistent/menu copy
-uintptr_t g_worldchrman_var = 0; // address of libER's WorldChrMan global pointer
+uintptr_t g_worldchrman_var = 0; // address of the WorldChrMan global pointer
 
 constexpr size_t kMaxActiveEffects = 1024;
 constexpr int kMinAttribute = 1;
 constexpr int kMaxAttribute = 99;
-
-uintptr_t persistent_player_game_data() {
-    if (!g_gamedataman_var) return 0;
-    const uintptr_t gdm = mem::deref(g_gamedataman_var);
-    return gdm ? mem::deref(gdm + omni::kGameDataManPlayerDataOffset) : 0;
-}
 
 uintptr_t live_player_ins() {
     if (!g_worldchrman_var) return 0;
@@ -90,23 +83,34 @@ namespace omni {
 bool player_stats_init() {
     g_mod = mem::main_module();
 
-    // libER already carries the versioned WorldChrMan singleton symbol used by
-    // the rest of the project. Take the address of the global pointer itself.
-    g_worldchrman_var = reinterpret_cast<uintptr_t>(
-        &liber::symbol<"GLOBAL_WorldChrMan">::as<uintptr_t>());
-
     bool multiple = false;
-    const uintptr_t hit = mem::aob_scan_unique(g_mod, kGameDataManAob, &multiple);
-    if (hit && !multiple)
-        g_gamedataman_var = mem::rip_relative(hit, 3, 7);
-    else
-        flog("[WARN] GameDataMan diagnostic AOB %s",
-             multiple ? "matched multiple sites" : "not found");
+    const uintptr_t hit = mem::aob_scan_unique(g_mod, kWorldChrManAob, &multiple);
+    const uintptr_t scanned =
+        hit && !multiple ? mem::rip_relative(hit, 3, 7) : 0;
 
-    flog("player stats initialized: WorldChrMan var=%p GameDataMan var=%p",
-         reinterpret_cast<void*>(g_worldchrman_var),
-         reinterpret_cast<void*>(g_gamedataman_var));
-    return g_worldchrman_var != 0 || g_gamedataman_var != 0;
+    // The signature carries the current-player offset in its own bytes, so a
+    // unique match inside the image is the whole proof. libER's compiled RVA is
+    // only a cross-check; when a patch moves the global the signature is right
+    // and libER is stale, so the signature wins.
+    if (!scanned || scanned < g_mod.base ||
+        scanned >= g_mod.base + g_mod.size) {
+        flog("[WARN] the WorldChrMan signature %s on this build",
+             multiple ? "is not unique" : "was not found");
+        g_worldchrman_var = 0;
+        return false;
+    }
+
+    const uintptr_t compiled = reinterpret_cast<uintptr_t>(
+        &liber::symbol<"GLOBAL_WorldChrMan">::as<uintptr_t>());
+    if (scanned != compiled)
+        flog("[WARN] libER's compiled WorldChrMan RVA 0x%llX is stale for this "
+             "build",
+             static_cast<unsigned long long>(compiled - g_mod.base));
+
+    g_worldchrman_var = scanned;
+    flog("player stats initialized: WorldChrMan RVA=0x%llX",
+         static_cast<unsigned long long>(g_worldchrman_var - g_mod.base));
+    return true;
 }
 
 bool read_caster_stats(CasterStats& out) {
@@ -116,7 +120,7 @@ bool read_caster_stats(CasterStats& out) {
     const uintptr_t pgd = mem::deref(player + kPlayerInsPlayerDataOffset);
     if (!pgd) return false;
 
-    int bi = 0, bf = 0, si = 0, sf = 0;
+    int bi = 0, bf = 0;
     if (!mem::safe_read(pgd + kBaseIntOffset, bi) ||
         !mem::safe_read(pgd + kBaseFaithOffset, bf) ||
         !plausible_base_stat(bi) || !plausible_base_stat(bf))
@@ -128,10 +132,6 @@ bool read_caster_stats(CasterStats& out) {
                                        effect_count))
         return false;
 
-    // Diagnostic only. Failure is harmless and leaves zeroes in the dump.
-    mem::safe_read(pgd + kStoredIntOffset, si);
-    mem::safe_read(pgd + kStoredFaithOffset, sf);
-
     CasterStats next;
     next.base_int = bi;
     next.base_fai = bf;
@@ -139,8 +139,6 @@ bool read_caster_stats(CasterStats& out) {
     next.bonus_fai = faith_bonus;
     next.eff_int = effective_attribute(bi, int_bonus);
     next.eff_fai = effective_attribute(bf, faith_bonus);
-    next.stored_int = si;
-    next.stored_fai = sf;
     next.player_ins = player;
     next.player_game_data = pgd;
     out = next;
@@ -154,32 +152,18 @@ void dump_stat_block() {
         return;
     }
 
-    int b[8]{}, stored[9]{};
+    int b[8]{};
     for (int k = 0; k < 8; ++k)
         mem::safe_read(stats.player_game_data + kBaseStatBlockOffset + k * 4,
                        b[k]);
-    for (int k = 0; k < 9; ++k)
-        mem::safe_read(stats.player_game_data + kStoredStatBlockOffset + k * 4,
-                       stored[k]);
-
-    unsigned char is_main = 0xFF;
-    mem::safe_read(stats.player_game_data + kIsMainPlayerOffset, is_main);
-    const uintptr_t persistent = persistent_player_game_data();
-
-    flog("[dump] live player: PlayerIns=%p PlayerGameData=%p persistent=%p%s",
+    flog("[dump] live player: PlayerIns=%p PlayerGameData=%p",
          reinterpret_cast<void*>(stats.player_ins),
-         reinterpret_cast<void*>(stats.player_game_data),
-         reinterpret_cast<void*>(persistent),
-         persistent == stats.player_game_data ? " (same PGD)" : "");
+         reinterpret_cast<void*>(stats.player_game_data));
     flog("[dump] base stats: VIG=%d MND=%d END=%d STR=%d DEX=%d INT=%d FAI=%d ARC=%d",
          b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]);
-    flog("[dump] stored +0x288: VIG=%d MND=%d END=%d VIT=%d STR=%d DEX=%d INT=%d FAI=%d ARC=%d (diagnostic only)",
-         stored[0], stored[1], stored[2], stored[3], stored[4], stored[5],
-         stored[6], stored[7], stored[8]);
     flog("[dump] current caster stats: INT=%d%+d=%d FAI=%d%+d=%d (base + active effects)",
          stats.base_int, stats.bonus_int, stats.eff_int,
          stats.base_fai, stats.bonus_fai, stats.eff_fai);
-    flog("[dump] is_main_player(+0x8F0)=%u", is_main);
 }
 
 } // namespace omni

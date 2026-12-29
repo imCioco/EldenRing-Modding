@@ -8,9 +8,12 @@
 //    Magic.requirementIntellect        = INT req      -> divided (min 1)
 //    Magic.requirementFaith            = Faith req    -> divided (min 1)
 //    Magic.requirementLuck             = Arcane req   -> divided (min 1)
+//    Magic.slotLength                  = memory slots -> optionally clamped
 //
 //    EquipParamWeapon.proper*          = catalyst stat requirements
 //                                         (staffs/seals only) -> divided (min 1)
+//
+//    SwordArtsParam.useMagicPoint_*    = Ash of War FP cost -> divided (floored)
 //
 //  In Elden Ring the `Magic` param contains ONLY sorceries and
 //  incantations, so every row with a cost / requirement is a spell --
@@ -25,15 +28,17 @@
 
 #include <cmath>
 #include <cstdarg>
+#include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <exception>
 #include <fstream>
 #include <iostream>
+#include <sstream>
 #include <string>
+#include <vector>
 
-// libER: wait_for_params
 #include <coresystem/cs_param.hpp>
-// libER: from::param::Magic
 #include <param/param.hpp>
 
 #include "ini.hpp"
@@ -95,6 +100,83 @@ void flog(const char* fmt, ...) {
     log_line(buf);
 }
 
+// Loads the SoloParamRepository pointer into rcx; unique in every build from 1.16 through 1.17.2.
+constexpr const char* kSoloParamRepositoryPattern =
+    "48 8B 0D ?? ?? ?? ?? 48 85 C9 0F 84 ?? ?? ?? ?? 45 33 C0 BA 8E 00 00 00";
+constexpr ULONGLONG kParamWaitMilliseconds = 10 * 60 * 1000;
+
+uintptr_t find_solo_param_repository_variable() {
+    std::vector<int> pattern;
+    std::istringstream tokens(kSoloParamRepositoryPattern);
+    for (std::string token; tokens >> token;)
+        pattern.push_back(token == "??" ? -1 : std::stoi(token, nullptr, 16));
+
+    const auto* image = reinterpret_cast<const uint8_t*>(GetModuleHandleW(nullptr));
+    const auto* headers = reinterpret_cast<const IMAGE_NT_HEADERS*>(
+        image + reinterpret_cast<const IMAGE_DOS_HEADER*>(image)->e_lfanew);
+    const IMAGE_SECTION_HEADER* section = IMAGE_FIRST_SECTION(headers);
+    const uint8_t* match = nullptr;
+    for (WORD sectionIndex = 0; sectionIndex < headers->FileHeader.NumberOfSections; ++sectionIndex, ++section) {
+        if (!(section->Characteristics & IMAGE_SCN_CNT_CODE) || section->Misc.VirtualSize < pattern.size())
+            continue;
+        const uint8_t* sectionStart = image + section->VirtualAddress;
+        const uint8_t* lastStart = sectionStart + section->Misc.VirtualSize - pattern.size();
+        for (const uint8_t* candidate = sectionStart; candidate <= lastStart; ++candidate) {
+            size_t matched = 0;
+            while (matched < pattern.size() &&
+                   (pattern[matched] < 0 || candidate[matched] == pattern[matched]))
+                ++matched;
+            if (matched < pattern.size()) continue;
+            if (match) return 0;
+            match = candidate;
+        }
+    }
+    if (!match) return 0;
+    int32_t displacement = 0;
+    std::memcpy(&displacement, match + 3, sizeof(displacement));
+    return reinterpret_cast<uintptr_t>(match + 7 + displacement);
+}
+
+// Guarded end to end, and the table must carry the expected paramdef type,
+// so a wrong address or an unloaded table reads as "not there" instead of crashing.
+from::param::param_file* param_file_at(uintptr_t repositoryVariable, int tableIndex, const char* paramType) {
+    __try {
+        auto* repository = *reinterpret_cast<from::CS::SoloParamRepository**>(repositoryVariable);
+        if (!repository) return nullptr;
+        auto file = repository->get_param_file(from::param::param_index(tableIndex));
+        if (!file || std::strcmp(file.reference()->get_param_type(), paramType) != 0) return nullptr;
+        return file.reference();
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return nullptr;
+    }
+}
+
+// libER's index first (BehaviorParam and BehaviorParam_PC share one type), then every index.
+from::param::param_file* wait_for_param_file(uintptr_t repositoryVariable,
+                                             from::param::param_index compiledIndex,
+                                             const char* paramType) {
+    const ULONGLONG deadline = GetTickCount64() + kParamWaitMilliseconds;
+    do {
+        if (auto* file = param_file_at(repositoryVariable, static_cast<int>(compiledIndex), paramType))
+            return file;
+        for (int tableIndex = 0; tableIndex < static_cast<int>(from::param::param_count); ++tableIndex)
+            if (auto* file = param_file_at(repositoryVariable, tableIndex, paramType))
+                return file;
+        Sleep(50);
+    } while (GetTickCount64() < deadline);
+    flog("[ERROR] the %s table never appeared in the param repository", paramType);
+    return nullptr;
+}
+
+template <typename Row>
+struct ParamRows {
+    from::param::param_file* file;
+    from::param::param_iterator<Row> begin() const { return from::param::param_iterator<Row>(*file, 0); }
+    from::param::param_iterator<Row> end() const {
+        return from::param::param_iterator<Row>(*file, file->row_count);
+    }
+};
+
 // Divide an FP cost by `divisor`, rounded, with a floor of `minCost`.
 // If the vanilla cost is already at or below the floor, it's left as-is
 // (we never RAISE a cheap spell up to the floor).
@@ -134,7 +216,7 @@ bool is_catalyst(bool enableMagic, bool enableMiracle) {
     return enableMagic || enableMiracle;
 }
 
-void apply(const Ini& ini) {
+void apply(const Ini& ini, from::param::param_file* magic) {
     const float fpDivisor  = ini.get_float("fp_cost", "divisor", 1.0f);
     const int   minCost    = static_cast<int>(ini.get_float("fp_cost", "min_cost", 1.0f));
     const float reqDivisor = ini.get_float("stat_requirements", "divisor", 1.0f);
@@ -154,7 +236,7 @@ void apply(const Ini& ini) {
     }
 
     int spells = 0, fpChanged = 0, reqChanged = 0;
-    for (auto [id, row] : from::param::Magic) {
+    for (auto [id, row] : ParamRows<from::paramdef::MAGIC_PARAM_ST>{magic}) {
         // Every Magic row is a sorcery or incantation. Skip only truly empty
         // rows (no cost and no requirement) so the summary counts real spells.
         const bool hasReq = row.requirementIntellect || row.requirementFaith ||
@@ -200,11 +282,95 @@ void apply(const Ini& ini) {
         flog("[WARN] no spells found in the Magic param -- possible libER/version mismatch");
 }
 
+// Make every spell occupy a single memory slot (`Magic.slotLength`): the 2- and
+// 3-slot spells (Comet Azur, Founding Rain of Stars, Elden Stars, ...) are
+// dropped to 1. Off by default.
+//
+// Only rows above 1 are touched, so a 1-slot spell is never raised, and rows
+// with slotLength 0 (unused/placeholder rows) stay 0 -- a spell that costs no
+// slot at all isn't something to "fix".
+void apply_memory_slots(const Ini& ini, from::param::param_file* magic) {
+    const bool allOneSlot = ini.get_bool("memory_slots", "all_spells_use_one_slot", false);
+    const bool logEach    = ini.get_bool("debugging", "log_each", false);
+
+    if (!allOneSlot) {
+        flog("memory_slots all_spells_use_one_slot = false -> vanilla slot counts kept");
+        return;
+    }
+
+    int spells = 0, changed = 0;
+    for (auto [id, row] : ParamRows<from::paramdef::MAGIC_PARAM_ST>{magic}) {
+        const unsigned char oldSlots = row.slotLength;
+        if (oldSlots == 0) continue;                 // unused row / slotless entry
+        ++spells;
+        if (oldSlots <= 1) continue;                 // already a single slot
+
+        row.slotLength = 1;
+        ++changed;
+
+        if (logEach)
+            flog("spell %d  slots %d->%d", static_cast<int>(id),
+                 oldSlots, row.slotLength);
+    }
+
+    flog("memory_slots all_spells_use_one_slot=true: %d slot-using spells -> slot count changed on %d",
+         spells, changed);
+    if (spells == 0)
+        flog("[WARN] no slot-using spells found in the Magic param -- possible libER/version mismatch");
+}
+
+// Every weapon skill's FP cost per input: -1 means no skill on that input and 0
+// means free, so only positive costs are divided, with the same floor rule as spells.
+void apply_ashes_of_war(const Ini& ini, from::param::param_file* swordArts) {
+    const float divisor = ini.get_float("ashes_of_war", "divisor", 1.0f);
+    const int   minCost = static_cast<int>(ini.get_float("ashes_of_war", "min_cost", 1.0f));
+    const bool  logEach = ini.get_bool("debugging", "log_each", false);
+
+    if (divisor <= 0.0f) {
+        flog("[WARN] ashes_of_war divisor must be > 0 (%.2f); nothing changed", divisor);
+        return;
+    }
+    if (std::fabs(divisor - 1.0f) < 0.001f) {
+        flog("ashes_of_war divisor = 1.0 -> nothing to change");
+        return;
+    }
+
+    const auto divideCost = [&](short cost) {
+        return cost > 0 ? divide_fp(cost, divisor, minCost) : cost;
+    };
+
+    int skills = 0, changed = 0;
+    for (auto [id, row] : ParamRows<from::paramdef::SWORD_ARTS_PARAM_ST>{swordArts}) {
+        const short oldL1 = row.useMagicPoint_L1;
+        const short oldL2 = row.useMagicPoint_L2;
+        const short oldR1 = row.useMagicPoint_R1;
+        const short oldR2 = row.useMagicPoint_R2;
+        if (oldL1 <= 0 && oldL2 <= 0 && oldR1 <= 0 && oldR2 <= 0) continue;
+        ++skills;
+
+        row.useMagicPoint_L1 = divideCost(oldL1);
+        row.useMagicPoint_L2 = divideCost(oldL2);
+        row.useMagicPoint_R1 = divideCost(oldR1);
+        row.useMagicPoint_R2 = divideCost(oldR2);
+        if (row.useMagicPoint_L1 != oldL1 || row.useMagicPoint_L2 != oldL2 ||
+            row.useMagicPoint_R1 != oldR1 || row.useMagicPoint_R2 != oldR2)
+            ++changed;
+
+        if (logEach)
+            flog("ash of war %d  FP L1 %d->%d L2 %d->%d R1 %d->%d R2 %d->%d", static_cast<int>(id),
+                 oldL1, row.useMagicPoint_L1, oldL2, row.useMagicPoint_L2,
+                 oldR1, row.useMagicPoint_R1, oldR2, row.useMagicPoint_R2);
+    }
+
+    flog("ashes_of_war divisor=%.2f (min %d): %d skills with an FP cost -> FP changed on %d",
+         divisor, minCost, skills, changed);
+}
+
 // Divide every catalyst's (staff/seal) five stat requirements -- Strength,
 // Agility (Dex), Magic (Int), Faith, Luck (Arcane) -- by the configured
 // divisor. Floored at 1, same rule (and same helper) as the spell
 // requirement divider: a stat the catalyst never needed (0) stays 0.
-void apply_catalyst_requirements(const Ini& ini) {
+void apply_catalyst_requirements(const Ini& ini, from::param::param_file* weapons) {
     const float divisor = ini.get_float("catalyst_stat_requirements", "divisor", 1.0f);
     const bool  logEach = ini.get_bool("debugging", "log_each", false);
 
@@ -218,7 +384,7 @@ void apply_catalyst_requirements(const Ini& ini) {
     }
 
     int catalysts = 0, changed = 0;
-    for (auto [id, row] : from::param::EquipParamWeapon) {
+    for (auto [id, row] : ParamRows<from::paramdef::EQUIP_PARAM_WEAPON_ST>{weapons}) {
         if (!is_catalyst(row.enableMagic, row.enableMiracle)) continue;
         ++catalysts;
 
@@ -270,11 +436,26 @@ DWORD WINAPI run(LPVOID) {
                 : "[WARN] .ini not found next to the DLL; using defaults");
 
     try {
-        flog("waiting for params...");
-        from::CS::SoloParamRepository::wait_for_params(-1);
+        const uintptr_t repositoryVariable = find_solo_param_repository_variable();
+        if (!repositoryVariable) {
+            flog("[ERROR] the SoloParamRepository signature is missing or not unique in this game version; nothing changed");
+            return 0;
+        }
+        flog("SoloParamRepository at RVA 0x%llX -- waiting for params...",
+             static_cast<unsigned long long>(repositoryVariable -
+                                             reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr))));
+        auto* magic     = wait_for_param_file(repositoryVariable, from::param::param_index::Magic, "MAGIC_PARAM_ST");
+        auto* weapons   = wait_for_param_file(repositoryVariable, from::param::param_index::EquipParamWeapon, "EQUIP_PARAM_WEAPON_ST");
+        auto* swordArts = wait_for_param_file(repositoryVariable, from::param::param_index::SwordArtsParam, "SWORD_ARTS_PARAM_ST");
+        if (!magic || !weapons || !swordArts) {
+            flog("[ERROR] nothing changed");
+            return 0;
+        }
         flog("params ready -- applying edits");
-        apply(ini);
-        apply_catalyst_requirements(ini);
+        apply(ini, magic);
+        apply_memory_slots(ini, magic);
+        apply_ashes_of_war(ini, swordArts);
+        apply_catalyst_requirements(ini, weapons);
         flog("done.");
     } catch (const std::exception& e) {
         flog("[ERROR] exception: %s", e.what());

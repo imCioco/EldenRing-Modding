@@ -1537,9 +1537,8 @@ void overlay_thread() {
     // config and flag-scanner work between installing the hooks and reaching
     // this point, so the game can legitimately create AND present its
     // swapchain in that gap. Only a window with no observed creation is a real
-    // late load. Arming adoption otherwise costs three extra process-wide
-    // detours and can never help anyway -- try_adopt_swapchain rejects any
-    // chain that already carries a shadow.
+    // late load. Arming adoption otherwise adds three process-wide detours
+    // that cannot help an already-established creation-path binding.
     if (HWND existing = find_existing_game_window()) {
         if (present::observed_swapchain_creation()) {
             flog("[overlay-v2] game window already up, but the overlay observed "
