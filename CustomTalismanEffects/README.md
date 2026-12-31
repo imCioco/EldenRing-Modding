@@ -10,7 +10,7 @@ How it works: in Elden Ring the `EquipParamAccessory` param **is** the talisman 
 
 ## In-game overlay
 
-Press **Insert** (keyboard) or **L3 + R3** (controller) to open a Dear ImGui panel — drawn into the game's own screen — where you can toggle any talisman's effect on/off **live**, with the mouse or gamepad. Checking a box applies the effect instantly; unchecking removes it instantly. Close with **Insert**/**L3+R3** again, or **Esc** / **B**. Your input is frozen while the panel is open, so the character won't move. Both are configurable in the `.ini` (`[overlay]` `toggle_key`, `toggle_gamepad_combo`).
+Press **Insert** (keyboard) or **L3 + R3** (controller) to open a Dear ImGui panel — drawn into the game's own screen — where you can toggle any talisman's effect on/off **live**, with the mouse or gamepad. Checking a box applies the effect instantly; unchecking removes it instantly. Close with **Insert**/**L3+R3** again, or **Esc** / **B**. Your input is frozen while the panel is open, so the character won't move. Both are configurable in the `.ini` (`[overlay]` `toggle_key`, `toggle_gamepad_combo`). On a controller, hold **RT** / **LT** to scroll the talisman list down / up (press harder to scroll faster; the speed is in **Options**).
 
 **Talisman families & stacking.** In vanilla a talisman's base/+1/+2/+3 versions can't be worn together — they share an `accessoryGroup`. The mod enforces the same rule: enabling one automatically disables the others in its family. Tick **Allow stacking (ignore talisman families)** to bypass this and enable any combination at once.
 
@@ -49,6 +49,7 @@ toggle_gamepad_combo = L3+R3    ; controller combo (buttons joined with +)
 allow_stacking       = 0        ; 1 = ignore talisman families (stack anything)
 hide_effect_icons    = 0        ; 1 = hide HUD status icons for the effects this mod applies
 ui_scale             = 0.00     ; 0 = auto-scale with your resolution; or force 0.50 - 2.00
+pad_scroll_speed     = 1.00     ; controller RT/LT list scroll speed: 0.50 - 3.00
 
 [panel]
 ; The panel's size & position, remembered automatically when you close it.
@@ -144,4 +145,4 @@ entering apply loop (2 talisman(s))
 applied SpEffect ... (Erdtree's Favor +2)
 ```
 
-If the log says the `ApplySpEffect` AOB wasn't found (or matched multiple sites), the signature has drifted for your game version and needs updating in `src/offsets.hpp`. If a talisman resolves to `0 effect(s)` or "not in this regulation", that row is empty or belongs to DLC you don't own.
+The mod isn't tied to one game patch: every game address it uses (`WorldChrMan`, `SoloParamRepository`, `GameDataMan`, the SpEffect functions, the message repository) is found by signature at startup, and each param table is confirmed by its own type name, so the same DLL works on 1.16 through 1.17.2. If the log says an AOB wasn't found (or matched multiple sites), that signature has drifted for your game version and needs updating in `src/offsets.hpp`; when `WorldChrMan` or `SoloParamRepository` can't be resolved the mod stays inactive instead of guessing. If a talisman resolves to `0 effect(s)` or "not in this regulation", that row is empty or belongs to DLC you don't own.

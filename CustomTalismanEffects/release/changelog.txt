@@ -1,0 +1,9 @@
+version 1.4.7
+- updated for Elden Ring 1.17.2 and no longer tied to one game version: game addresses are now found at runtime (works on 1.16 through 1.17.2).
+
+version 1.4.8
+- fixed HP (and FP) not being full after fast travel, a loading screen or a respawn when a talisman that raises max HP/FP is on.
+- controller: hold RT/LT (R2/L2) to scroll Up and Down on the talisman list.
+- the mouse pointer no longer shows up in the middle of the screen when you open the overlay and only use a controller.
+- Steam Deck / Linux (Proton): fixed the overlay not showing up in Steam Deck Game Mode.
+- Some minor improvements to the search box

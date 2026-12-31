@@ -2,6 +2,8 @@
 
 #include "log.hpp"
 
+#include <cstdio>
+
 namespace cte::coexist {
 
 namespace {
@@ -14,7 +16,9 @@ bool   g_owned = false;
 bool acquire_menu_ownership() {
     if (g_owned) return true; // recursive open edge; nothing to do
     if (!g_menu_owner) {
-        g_menu_owner = CreateMutexW(nullptr, FALSE, kMenuOwnerMutexName);
+        wchar_t name[64];
+        swprintf_s(name, L"%ls%lu", kMenuOwnerMutexPrefix, GetCurrentProcessId());
+        g_menu_owner = CreateMutexW(nullptr, FALSE, name);
         if (!g_menu_owner) {
             // Without the handle we cannot arbitrate. Fail OPEN: a single-mod
             // install (the overwhelmingly common case) must never lose its

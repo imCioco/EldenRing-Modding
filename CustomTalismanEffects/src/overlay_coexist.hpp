@@ -11,7 +11,7 @@
 //
 // There are two kinds of name, and they must be treated oppositely:
 //
-//   SHARED  (kHookInstallMutexName, kMenuOwnerMutexName below)
+//   SHARED  (kHookInstallMutexName, kMenuOwnerMutexPrefix below)
 //           Arbitration primitives. Every mod embedding this backend must use
 //           the IDENTICAL string or the arbitration does nothing. NEVER
 //           rename these -- not even to something CTE-flavored. They are
@@ -49,8 +49,10 @@ inline constexpr wchar_t kModName[] =
 // SHARED. Every backend copy must use these exact protocol names.
 inline constexpr wchar_t kHookInstallMutexName[] =
     L"Local\\QPBackend.HookInstall.v1";
-inline constexpr wchar_t kMenuOwnerMutexName[] =
-    L"Local\\QPBackend.MenuOwner.v1";
+// The process id is appended: Nucleus Co-op runs several game processes in one
+// session, and each may have its own menu open.
+inline constexpr wchar_t kMenuOwnerMutexPrefix[] =
+    L"Local\\QPBackend.MenuOwner.v2.";
 
 // PRIVATE. Message-only HWND that owns our raw-input registration. Must differ
 // from QuestPath's "QuestPath_InputSink_V2".

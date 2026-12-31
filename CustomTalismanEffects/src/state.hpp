@@ -53,6 +53,7 @@ struct State {
     // and ultrawide canvases get a proportionally larger panel), else a forced
     // 0.5-2.0 from [overlay] ui_scale.
     float ui_scale = 0.0f;
+    float pad_scroll_speed = 1.0f; // RT/LT list scroll multiplier (Options slider)
 
     // Saved panel geometry ([panel] in the .ini, canvas pixels). w/h <= 0 =
     // nothing saved yet -> the overlay uses its default placement. The overlay

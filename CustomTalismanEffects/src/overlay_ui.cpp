@@ -15,11 +15,13 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstring>
 #include <mutex>
 #include <string>
 
 #include <imgui.h>
+#include <imgui_internal.h> // GetKeyData / ClearActiveID / ImTrunc
 
 #include "overlay_ui.hpp"
 #include "state.hpp"
@@ -42,6 +44,8 @@ constexpr const char* kModPageUrl = "https://www.nexusmods.com/eldenring/mods/10
 // always has.
 bool g_close_requested = false;
 char g_filter[64] = "";
+bool g_search_active = false;          // search box holds the keyboard this frame
+bool g_release_search_focus = false;   // backend asked us to drop the active ID
 int  g_import_sel = 0;
 bool g_prev_lb = false, g_prev_rb = false;
 // "Options" header: collapsed by default (the list is what players want to see);
@@ -347,6 +351,16 @@ Result draw(const Frame& f) {
             g_state.hide_effect_icons = hide_icons;
             g_state.save_requested = true;
         }
+        // Tenths, so one D-pad step on the slider is 10% (ImGui steps ints by 1
+        // when the range is under 100); "%d0%%" prints 5..30 as 50%..300%.
+        int speed = static_cast<int>(std::lround(g_state.pad_scroll_speed * 10.0f));
+        ImGui::SetNextItemWidth(160.0f * g_ui_scale);
+        if (ImGui::SliderInt("Controller scroll speed (hold RT/LT)", &speed, 5, 30, "%d0%%"))
+            g_state.pad_scroll_speed = static_cast<float>(speed) / 10.0f;
+        if (ImGui::IsItemDeactivatedAfterEdit()) g_state.save_requested = true;
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("How fast the talisman list scrolls while you hold RT or LT.\n"
+                              "Pressing the trigger harder also scrolls faster.");
         ImGui::Unindent(8.0f * g_ui_scale);
     }
     ImGui::Spacing();
@@ -355,7 +369,15 @@ Result draw(const Frame& f) {
 
     ImGui::SetNextItemWidth(-90.0f * g_ui_scale); // reserve room for Clear
     ImGui::InputTextWithHint("##search", "Search talismans...", g_filter, sizeof(g_filter));
-    r.search_active = ImGui::IsItemActive();
+    g_search_active = ImGui::IsItemActive();
+    if (g_release_search_focus) {
+        if (g_search_active) {
+            ImGui::ClearActiveID();
+            g_search_active = false;
+        }
+        g_release_search_focus = false;
+    }
+    r.search_active = g_search_active;
     ImGui::SameLine();
     if (ImGui::Button("Clear")) g_filter[0] = '\0';
 
@@ -392,6 +414,7 @@ Result draw(const Frame& f) {
     if (f.open_pad_mask) footer += " or " + g_state.open_pad_label;
     footer += ": open/close  |  Esc or B (pad): close & save";
     if (g_state.has_mod_added) footer += "  |  LB/RB: switch tab";
+    if (f.pad_connected) footer += "  |  RT/LT: scroll";
     const float wrap_w = ImGui::GetContentRegionAvail().x;
     const float footer_h =
         ImGui::CalcTextSize(footer.c_str(), nullptr, false, wrap_w).y + 4.0f * g_ui_scale;
@@ -404,6 +427,22 @@ Result draw(const Frame& f) {
     const std::string needle = to_lower(g_filter);
     const Talisman* detail = nullptr; // row hovered by mouse OR focused by gamepad nav
     bool detail_equipped = false;
+
+    // Hold RT / LT to scroll the open list; trigger depth sets the speed. ImGui
+    // rounds scroll to whole pixels, so carry the remainder or a light press never moves.
+    auto trigger_scroll = []() {
+        static float s_trig_px = 0.0f;
+        const float trig = ImGui::GetKeyData(ImGuiKey_GamepadR2)->AnalogValue -
+                           ImGui::GetKeyData(ImGuiKey_GamepadL2)->AnalogValue;
+        s_trig_px = trig == 0.0f ? 0.0f
+            : s_trig_px + trig * ImGui::GetFontSize() * 60.0f * g_state.pad_scroll_speed *
+                              ImGui::GetIO().DeltaTime;
+        const float step = ImTrunc(s_trig_px);
+        if (step != 0.0f) {
+            ImGui::SetScrollY(ImGui::GetScrollY() + step);
+            s_trig_px -= step;
+        }
+    };
 
     auto render_rows = [&](bool base_tab) {
         int shown = 0;
@@ -469,6 +508,7 @@ Result draw(const Frame& f) {
                     select_tab == 0 ? ImGuiTabItemFlags_SetSelected : 0)) {
                 ImGui::BeginChild("##list_base", ImVec2(0, -(controls_h + detail_h)),
                                   ImGuiChildFlags_NavFlattened);
+                trigger_scroll();
                 render_rows(true);
                 ImGui::EndChild();
                 ImGui::EndTabItem();
@@ -477,6 +517,7 @@ Result draw(const Frame& f) {
                     select_tab == 1 ? ImGuiTabItemFlags_SetSelected : 0)) {
                 ImGui::BeginChild("##list_mod", ImVec2(0, -(controls_h + detail_h)),
                                   ImGuiChildFlags_NavFlattened);
+                trigger_scroll();
                 render_rows(false);
                 ImGui::EndChild();
                 ImGui::EndTabItem();
@@ -486,6 +527,7 @@ Result draw(const Frame& f) {
     } else {
         ImGui::BeginChild("##list_base", ImVec2(0, -(controls_h + detail_h)),
                           ImGuiChildFlags_NavFlattened);
+        trigger_scroll();
         render_rows(true);
         ImGui::EndChild();
     }
@@ -536,6 +578,11 @@ void reset_on_close() {
     // physically at close time must not read as a fresh press on reopen.
     g_close_requested = false;
     g_prev_lb = g_prev_rb = false;
+    g_search_active = false;
+    g_release_search_focus = false;
 }
+
+bool search_focused() { return g_search_active; }
+void clear_search_focus() { g_release_search_focus = true; }
 
 } // namespace cte::overlay::ui

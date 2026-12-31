@@ -48,6 +48,17 @@ inline bool safe_read(uintptr_t addr, T& out) {
     }
 }
 
+template <typename T>
+inline bool safe_write(uintptr_t addr, const T& value) {
+    if (!addr) return false;
+    __try {
+        *reinterpret_cast<T*>(addr) = value;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
 // Follow a pointer: read the uintptr_t at `addr`, return it (0 on fault).
 inline uintptr_t deref(uintptr_t addr) {
     uintptr_t v = 0;

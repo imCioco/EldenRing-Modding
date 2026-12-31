@@ -84,6 +84,16 @@ using XInputGetState_t = DWORD(WINAPI*)(DWORD, XINPUT_STATE*);
 XInputGetState_t pXInputGetState = nullptr; // real pad reader (MinHook trampoline,
                                             // or the direct proc if hooking failed)
 
+// Nucleus Co-op's XInput hook reads the pad through the xinput export, i.e.
+// back through our detour; our own reads must not be neutralized there.
+thread_local bool t_own_pad_read = false;
+DWORD read_pad(DWORD idx, XINPUT_STATE* state) {
+    t_own_pad_read = true;
+    const DWORD r = pXInputGetState(idx, state);
+    t_own_pad_read = false;
+    return r;
+}
+
 // Open/close inputs, snapshotted from g_state at setup().
 unsigned int   g_open_vk = 0x2D;         // VK_INSERT
 unsigned short g_open_pad_mask = 0x00C0; // L3+R3
@@ -154,16 +164,44 @@ bool foreground_is_ours() {
 // the focus-free design exists to avoid. The .ini key is retired and stripped
 // from the file on the next save; do not reintroduce the mode.
 
+constexpr ULONGLONG kPadRescanMs = 2000;
+DWORD g_pad_slot = 0;          // slot that answered last (only meaningful if known)
+bool  g_pad_slot_known = false;
+ULONGLONG g_pad_last_scan = 0; // when we last swept every slot
+int   g_pad_slot_logged = -1;  // last slot announced, to keep a flaky pad quiet
+
 // Read the real pad (through the trampoline) for ImGui nav + the open combo.
+// XInputGetState on an empty slot costs ~1ms, so stick to the last good slot
+// and only re-sweep all four every kPadRescanMs.
 void poll_gamepad() {
     g_pad_ok = false;
     if (!pXInputGetState) return;
-    for (DWORD idx = 0; idx < XUSER_MAX_COUNT; ++idx) {
+
+    if (g_pad_slot_known) {
         XINPUT_STATE state{};
-        if (pXInputGetState(idx, &state) == ERROR_SUCCESS) {
+        if (read_pad(g_pad_slot, &state) == ERROR_SUCCESS) {
             g_pad = state.Gamepad;
             g_pad_ok = true;
-            break;
+            return;
+        }
+        g_pad_slot_known = false; // disconnected; fall through and sweep now
+    }
+
+    const ULONGLONG now = GetTickCount64();
+    if (g_pad_last_scan && now - g_pad_last_scan < kPadRescanMs) return;
+    g_pad_last_scan = now;
+    for (DWORD idx = 0; idx < XUSER_MAX_COUNT; ++idx) {
+        XINPUT_STATE state{};
+        if (read_pad(idx, &state) == ERROR_SUCCESS) {
+            g_pad = state.Gamepad;
+            g_pad_ok = true;
+            g_pad_slot = idx;
+            g_pad_slot_known = true;
+            if (g_pad_slot_logged != static_cast<int>(idx)) {
+                g_pad_slot_logged = static_cast<int>(idx);
+                flog("[overlay] gamepad found in slot %lu", idx);
+            }
+            return;
         }
     }
 }
@@ -201,6 +239,11 @@ void feed_gamepad() {
     io.AddKeyAnalogEvent(ImGuiKey_GamepadLStickRight, lx >  DZ, lx >  DZ ?  lx : 0.0f);
     io.AddKeyAnalogEvent(ImGuiKey_GamepadLStickUp,    ly >  DZ, ly >  DZ ?  ly : 0.0f);
     io.AddKeyAnalogEvent(ImGuiKey_GamepadLStickDown,  ly < -DZ, ly < -DZ ? -ly : 0.0f);
+    // Triggers only scroll the talisman list (overlay_ui); ImGui nav ignores them.
+    constexpr float TZ = XINPUT_GAMEPAD_TRIGGER_THRESHOLD;
+    const auto trig = [](BYTE t) { return t > TZ ? (t - TZ) / (255.0f - TZ) : 0.0f; };
+    io.AddKeyAnalogEvent(ImGuiKey_GamepadL2, g_pad.bLeftTrigger > TZ, trig(g_pad.bLeftTrigger));
+    io.AddKeyAnalogEvent(ImGuiKey_GamepadR2, g_pad.bRightTrigger > TZ, trig(g_pad.bRightTrigger));
 }
 
 // Release every gamepad key we ever feed. Used while another app is foreground
@@ -216,7 +259,8 @@ void feed_gamepad_neutral() {
                        ImGuiKey_GamepadR1, ImGuiKey_GamepadStart})
         io.AddKeyEvent(k, false);
     for (ImGuiKey k : {ImGuiKey_GamepadLStickLeft, ImGuiKey_GamepadLStickRight,
-                       ImGuiKey_GamepadLStickUp, ImGuiKey_GamepadLStickDown})
+                       ImGuiKey_GamepadLStickUp, ImGuiKey_GamepadLStickDown,
+                       ImGuiKey_GamepadL2, ImGuiKey_GamepadR2})
         io.AddKeyAnalogEvent(k, false, 0.0f);
 }
 
@@ -249,7 +293,7 @@ bool pad_blocking() {
 template <int I>
 DWORD WINAPI xi_detour(DWORD idx, XINPUT_STATE* state) {
     const DWORD r = g_xi_real[I](idx, state);
-    if (r == ERROR_SUCCESS && state && pad_blocking())
+    if (r == ERROR_SUCCESS && state && !t_own_pad_read && pad_blocking())
         // Zero buttons/sticks/triggers; the packet number is left intact so
         // the game's "controller connected" logic never blinks.
         std::memset(&state->Gamepad, 0, sizeof(state->Gamepad));
@@ -662,12 +706,47 @@ std::vector<RAWINPUTDEVICE> rid_process_kbm() {
     return {};
 }
 
+// Nucleus Co-op's ProtoInput hooks RegisterRawInputDevices: it reports success
+// without registering, and forwards raw input itself (handles tagged 0xAB000000)
+// only while its GetRawInputData hook is installed, i.e. while input is locked.
+// With input unlocked we register through win32u, under the user32 hook.
+using RegisterRidFn = BOOL(WINAPI*)(PCRAWINPUTDEVICE, UINT, UINT);
+RegisterRidFn g_rid_register = RegisterRawInputDevices;
+
 bool rid_register_ours() {
     RAWINPUTDEVICE rid[2] = {
         {kHidPage, kHidMouse,    RIDEV_INPUTSINK, g_input_hwnd},
         {kHidPage, kHidKeyboard, RIDEV_INPUTSINK, g_input_hwnd},
     };
-    return RegisterRawInputDevices(rid, 2, sizeof(RAWINPUTDEVICE)) != FALSE;
+    return g_rid_register(rid, 2, sizeof(RAWINPUTDEVICE)) != FALSE;
+}
+
+bool rid_ours_applied() {
+    bool mouse = false, keyboard = false;
+    for (const auto& r : rid_process_kbm()) {
+        if (r.hwndTarget != g_input_hwnd) continue;
+        if (r.usUsage == kHidMouse) mouse = true;
+        else if (r.usUsage == kHidKeyboard) keyboard = true;
+    }
+    return mouse && keyboard;
+}
+
+// ProtoInput's GetRawInputData hook answers a tagged handle; Windows rejects it.
+bool protoinput_forwarding() {
+    UINT size = 0;
+    return GetRawInputData(reinterpret_cast<HRAWINPUT>(uintptr_t{0xAB000000}), RID_INPUT,
+                           nullptr, &size, sizeof(RAWINPUTHEADER)) == 0 &&
+           size == sizeof(RAWINPUT);
+}
+
+bool rid_register_direct() {
+    const HMODULE win32u = GetModuleHandleW(L"win32u.dll");
+    const auto nt = win32u ? reinterpret_cast<RegisterRidFn>(GetProcAddress(
+                                 win32u, "NtUserRegisterRawInputDevices"))
+                           : nullptr;
+    if (!nt) return false;
+    g_rid_register = nt;
+    return rid_register_ours();
 }
 
 // Permanent open/close-only diagnostics (never called per-frame) for the
@@ -761,8 +840,8 @@ bool raw_input_restore() {
     }
     if (pageonly) restore.push_back(*pageonly);
 
-    if (RegisterRawInputDevices(restore.data(), static_cast<UINT>(restore.size()),
-                                sizeof(RAWINPUTDEVICE)))
+    if (g_rid_register(restore.data(), static_cast<UINT>(restore.size()),
+                       sizeof(RAWINPUTDEVICE)))
         return true;
     // Per-entry fallback: one stale hwnd (game recreated its window) must not
     // block the other usage; downgrade stale entries to REMOVE -- the game
@@ -771,13 +850,13 @@ bool raw_input_restore() {
     // rejects a bare REMOVE for a page registration.
     bool ok = true;
     for (auto& r : restore) {
-        if (RegisterRawInputDevices(&r, 1, sizeof(RAWINPUTDEVICE))) continue;
+        if (g_rid_register(&r, 1, sizeof(RAWINPUTDEVICE))) continue;
         const bool is_page = r.usUsage == kHidPageOnly;
         const DWORD rm_flags = is_page
             ? static_cast<DWORD>(RIDEV_REMOVE | RIDEV_PAGEONLY)
             : static_cast<DWORD>(RIDEV_REMOVE);
         RAWINPUTDEVICE rm{r.usUsagePage, r.usUsage, rm_flags, nullptr};
-        if (!RegisterRawInputDevices(&rm, 1, sizeof(RAWINPUTDEVICE))) ok = false;
+        if (!g_rid_register(&rm, 1, sizeof(RAWINPUTDEVICE))) ok = false;
     }
     if (!ok) {
         flog("[overlay] [ERROR] raw-input restore failed (err %lu) -- "
@@ -807,6 +886,13 @@ void raw_input_capture(bool on) {
             return;
         }
         g_raw_captured = true;
+        if (!rid_ours_applied() && !protoinput_forwarding()) {
+            const bool direct = rid_register_direct();
+            flog("[overlay] [WARN] raw-input registration reported success but was "
+                 "not applied and nothing forwards input (Nucleus Co-op with input "
+                 "unlocked?); direct registration %s", direct ? "ok" : "failed");
+            log_rid_state("after direct capture");
+        }
         return;
     }
     // Restore the snapshot (see raw_input_restore for the per-usage rules);
@@ -814,6 +900,7 @@ void raw_input_capture(bool on) {
     const bool restored = raw_input_restore();
     if (!restored) return; // stays "captured": the render loop retries every tick
     log_rid_state("after restore"); // right AFTER the restore completes
+    g_rid_register = RegisterRawInputDevices;
     g_raw_captured = false;
 }
 
@@ -825,6 +912,11 @@ void raw_input_capture(bool on) {
 // restore snapshot, then re-route mouse + keyboard when either override moved.
 void raw_input_reassert() {
     if (!g_raw_captured) return;
+    if (g_rid_register != RegisterRawInputDevices && protoinput_forwarding()) {
+        // Input got locked while open: ProtoInput forwards to us again.
+        if (raw_input_restore()) g_rid_register = RegisterRawInputDevices;
+        return;
+    }
     bool mouse_ours = false, keyboard_ours = false, saw_newcomer = false;
     for (const auto& r : rid_process_kbm()) {
         if (r.hwndTarget == g_input_hwnd) {
@@ -855,9 +947,12 @@ void raw_input_reassert() {
             if (s.usUsage == r.usUsage) { s = r; merged = true; }
         if (!merged) g_rid_saved.push_back(r);
     }
-    if ((!mouse_ours || !keyboard_ours || saw_newcomer) &&
-        !rid_register_ours())
-        flog("[overlay] [WARN] raw-input re-assert failed (err %lu)", GetLastError());
+    if (!mouse_ours || !keyboard_ours || saw_newcomer) {
+        if (!rid_register_ours())
+            flog("[overlay] [WARN] raw-input re-assert failed (err %lu)", GetLastError());
+        else if (!rid_ours_applied() && !protoinput_forwarding())
+            rid_register_direct(); // input got unlocked while open
+    }
 }
 
 // ── WM_INPUT -> ImGui ──
@@ -885,7 +980,11 @@ float g_raw_ax = -1.0f, g_raw_ay = -1.0f; // pending absolute pos (screen px), <
 // (Control Panel default) until the first open.
 float g_mouse_scale = 1.0f;
 
+// Any mouse packet since this open. Until then a pad-only user gets no pointer.
+bool g_mouse_used = false;
+
 void raw_mouse(const RAWMOUSE& m, ImGuiIO& io) {
+    g_mouse_used = true;
     if (m.usFlags & MOUSE_MOVE_ABSOLUTE) {
         // Absolute device (tablet / touch / RDP): coords are 0..65535 across
         // the (virtual) desktop; convert to screen pixels for the next frame.
@@ -933,6 +1032,34 @@ bool g_search_activated = false;
 bool g_imgui_focus_known = false;
 bool g_imgui_focused = false;
 
+// Keystrokes handle_raw_input discarded, reported in the menu-closed line so a
+// "the search box stopped taking input" report names the gate responsible.
+uint32_t g_keys_dropped_uncaptured = 0; // raw-input registration isn't ours
+uint32_t g_keys_dropped_background = 0; // another app was foreground
+uint32_t g_raw_packets = 0;       // WM_INPUT packets read while open
+uint32_t g_forwarded_packets = 0; // of those, forwarded by ProtoInput
+uint32_t g_dead_keys_pending = 0;       // dead keys pressed but not yet resolved
+
+// Drain a dead key left armed in the layout; that state is shared with the game.
+// Translating a never-dead key consumes it; bounded in case space ever composes.
+void clear_dead_key_state() {
+    DWORD game_tid = 0;
+    if (g_game_hwnd) game_tid = GetWindowThreadProcessId(g_game_hwnd, nullptr);
+    const HKL layout = GetKeyboardLayout(game_tid);
+    const UINT sc = MapVirtualKeyExW(VK_SPACE, MAPVK_VK_TO_VSC, layout);
+    BYTE ks[256] = {};
+    WCHAR buf[8] = {};
+    for (int attempt = 0; attempt < 2; ++attempt)
+        if (ToUnicodeEx(VK_SPACE, sc, ks, buf,
+                        static_cast<int>(sizeof(buf) / sizeof(buf[0])), 0, layout) >= 0)
+            break;
+    g_dead_keys_pending = 0;
+}
+
+// foreground_is_ours(), evaluated once per tick by the overlay thread instead
+// of per raw packet. Also stops a sub-frame focus flicker from eating keys.
+std::atomic<bool> g_foreground_cached{false};
+
 void raw_keyboard(const RAWKEYBOARD& k) {
     if (k.VKey == 0 || k.VKey >= 255) return; // fake keys / overrun marker
     ++g_raw_key_events;
@@ -976,7 +1103,11 @@ void raw_keyboard(const RAWKEYBOARD& k) {
     WCHAR buf[8] = {};
     const int n = ToUnicodeEx(k.VKey, unicode_scan, ks, buf,
                               static_cast<int>(sizeof(buf) / sizeof(buf[0])), 0, layout);
-    if (n <= 0) return; // n < 0 leaves a dead key ready for the next character
+    // Dead key: emit nothing and leave the composition armed for the next key.
+    // clear_dead_key_state() drains it at the open/close edges.
+    if (n < 0) { ++g_dead_keys_pending; return; }
+    if (n == 0) return;      // key produces no text (F-keys, arrows, modifiers)
+    g_dead_keys_pending = 0; // this key resolved whatever was armed
     ImGuiIO& io = ImGui::GetIO();
     for (int i = 0; i < n; ++i) {
         if (buf[i] < 32) continue;
@@ -991,19 +1122,36 @@ bool g_context_ready = false; // ImGui context exists (set once init succeeds)
 void handle_raw_input(HRAWINPUT h) {
     // Only feed ImGui while it will consume events next frame; a failed
     // restore with the menu closed must not grow the io queue unboundedly.
-    if (!g_context_ready || !g_raw_captured || !g_menu_open.load()) return;
-    // RIDEV_INPUTSINK keeps delivering while another app is foreground
-    // (alt-tab / second monitor); that input belongs to the other app -- eating
-    // it would move our virtual cursor and scroll the list from the background.
-    if (!foreground_is_ours()) return;
+    if (!g_context_ready || !g_menu_open.load()) return;
+
+    // Read before the remaining gates so a dropped keystroke can be counted.
     RAWINPUT ri{};
     UINT sz = sizeof(ri);
     if (GetRawInputData(h, RID_INPUT, &ri, &sz, sizeof(RAWINPUTHEADER)) ==
         static_cast<UINT>(-1))
         return;
+    ++g_raw_packets;
+    if ((reinterpret_cast<uintptr_t>(h) & 0xFF000000) == 0xAB000000)
+        ++g_forwarded_packets;
+    const bool is_key = ri.header.dwType == RIM_TYPEKEYBOARD;
+
+    // Capture failed at open, or the game re-registered and raw_input_reassert()
+    // hasn't taken it back yet; either way the packet isn't ours.
+    if (!g_raw_captured) {
+        if (is_key) ++g_keys_dropped_uncaptured;
+        return;
+    }
+    // RIDEV_INPUTSINK keeps delivering while another app is foreground
+    // (alt-tab / second monitor); that input belongs to the other app -- eating
+    // it would move our virtual cursor and scroll the list from the background.
+    if (!g_foreground_cached.load(std::memory_order_relaxed)) {
+        if (is_key) ++g_keys_dropped_background;
+        return;
+    }
+
     if (ri.header.dwType == RIM_TYPEMOUSE)
         raw_mouse(ri.data.mouse, ImGui::GetIO());
-    else if (ri.header.dwType == RIM_TYPEKEYBOARD)
+    else if (is_key)
         raw_keyboard(ri.data.keyboard);
 }
 
@@ -1320,18 +1468,24 @@ void update_virtual_cursor(bool fg_ours) {
         }
         g_raw_dx = g_raw_dy = 0.0f;
     }
-    ImGui::GetIO().AddMousePosEvent(g_vmx, g_vmy);
-    g_soft_cursor = !os_visible;
+    // The hidden cursor sits where the game pinned it (screen centre), so don't
+    // draw or hover there until the mouse is actually used.
+    const bool pointer = os_visible || g_mouse_used;
+    ImGui::GetIO().AddMousePosEvent(pointer ? g_vmx : -FLT_MAX, pointer ? g_vmy : -FLT_MAX);
+    g_soft_cursor = !os_visible && g_mouse_used;
 }
 
 // ── open/close handling (polled on the overlay thread) ──
 void update_menu_toggle() {
     const bool ours = foreground_is_ours();
+    g_foreground_cached.store(ours, std::memory_order_relaxed); // for the input sink
 
     static bool prev_key_in = false;
     const bool key_in = ours && kd(static_cast<int>(g_open_vk));
     bool toggled = key_in && !prev_key_in;
     prev_key_in = key_in;
+    // Typing wins over the polled open key while the search box has focus.
+    if (toggled && g_menu_open.load() && ui::search_focused()) toggled = false;
 
     const bool combo_in = ours && g_pad_ok && g_open_pad_mask &&
                           (g_pad.wButtons & g_open_pad_mask) == g_open_pad_mask;
@@ -1410,11 +1564,19 @@ void update_menu_toggle() {
     // poll_gamepad), so this sees the physical button release even while the
     // game's own reads are still being neutralized.
     if (!padb) g_pad_suppress_until_release.store(false);
-    if (g_menu_open.load() && ((esc && !prev_esc) || (padb && !prev_padb))) {
-        g_menu_open.store(false);
-        // This same B press closed the menu; keep the pad blocked until it's
-        // physically released so it can't also register as a dodge/backstep.
-        if (padb) g_pad_suppress_until_release.store(true);
+    const bool esc_edge = esc && !prev_esc;
+    const bool padb_edge = padb && !prev_padb;
+    if (g_menu_open.load() && (esc_edge || padb_edge)) {
+        if (esc_edge && !padb_edge && ui::search_focused()) {
+            // Esc leaves the search box first; a second one closes. B is not a
+            // typing key, so it still closes outright.
+            ui::clear_search_focus();
+        } else {
+            g_menu_open.store(false);
+            // This same B press closed the menu; keep the pad blocked until it's
+            // physically released so it can't also register as a dodge/backstep.
+            if (padb) g_pad_suppress_until_release.store(true);
+        }
     }
     prev_esc = esc;
     prev_padb = padb;
@@ -1431,6 +1593,12 @@ void update_menu_toggle() {
         g_cursor_integration_frames = 0;
         g_raw_key_events = 0;
         g_text_characters = 0;
+        g_keys_dropped_uncaptured = 0;
+        g_keys_dropped_background = 0;
+        g_raw_packets = 0;
+        g_forwarded_packets = 0;
+        clear_dead_key_state(); // don't inherit a composition the game armed
+        g_mouse_used = false;
         g_search_activated = false;
         g_imgui_focus_known = false;
         ui::update_scale(static_cast<int>(g_back_h));
@@ -1464,11 +1632,24 @@ void update_menu_toggle() {
             g_scp_blocks.load(std::memory_order_relaxed);
         flog("[overlay-v2] menu closed; cursor sources: %d os-visible, %d free-trusted, "
              "%d integration, scp_blocks=%u, free_cursor_dead=%s; "
-             "input: raw_keys=%u, text_chars=%u, search_active=%s",
+             "input: raw_keys=%u, text_chars=%u, search_active=%s, "
+             "keys_dropped=%u uncaptured + %u background, dead_keys_pending=%u, "
+             "raw_packets=%u (%u forwarded by ProtoInput)",
              g_cursor_os_visible_frames, g_cursor_free_trusted_frames,
              g_cursor_integration_frames, final_scp_blocks,
              g_free_cursor_dead ? "yes" : "no", g_raw_key_events,
-             g_text_characters, g_search_activated ? "yes" : "no");
+             g_text_characters, g_search_activated ? "yes" : "no",
+             g_keys_dropped_uncaptured, g_keys_dropped_background,
+             g_dead_keys_pending, g_raw_packets, g_forwarded_packets);
+        // Only the uncaptured count is a fault; dropping input while another app
+        // is foreground is correct, so it stays context in the line above.
+        if (g_keys_dropped_uncaptured)
+            flog("[overlay-v2] [WARN] %u keystroke(s) were discarded because "
+                 "this mod did not hold the raw-input registration while the "
+                 "menu was open -- typing into the search box was lossy. The "
+                 "capture either failed at open or the game took it back",
+                 g_keys_dropped_uncaptured);
+        clear_dead_key_state(); // never hand the game a half-typed accent
         raw_input_capture(false); // give the game its raw input back
         // Cursor confinement teardown. Order vs raw_input_capture(false) above
         // doesn't matter functionally -- kept together here as one tidy close
@@ -1537,9 +1718,8 @@ void overlay_thread() {
     // config and flag-scanner work between installing the hooks and reaching
     // this point, so the game can legitimately create AND present its
     // swapchain in that gap. Only a window with no observed creation is a real
-    // late load. Arming adoption otherwise costs three extra process-wide
-    // detours and can never help anyway -- try_adopt_swapchain rejects any
-    // chain that already carries a shadow.
+    // late load. Arming adoption otherwise adds three process-wide detours
+    // that cannot help an already-established creation-path binding.
     if (HWND existing = find_existing_game_window()) {
         if (present::observed_swapchain_creation()) {
             flog("[overlay-v2] game window already up, but the overlay observed "
@@ -1667,7 +1847,8 @@ void overlay_thread() {
             io.DisplaySize = ImVec2(static_cast<float>(g_back_w),
                                     static_cast<float>(g_back_h));
             io.DisplayFramebufferScale = ImVec2(1.0f, 1.0f);
-            if (foreground) feed_gamepad(); else feed_gamepad_neutral();
+            // A pad unplugged mid-press must not leave a trigger scrolling.
+            if (foreground && g_pad_ok) feed_gamepad(); else feed_gamepad_neutral();
             update_modifiers();
             update_virtual_cursor(foreground);
             ImGui::NewFrame();

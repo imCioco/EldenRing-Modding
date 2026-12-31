@@ -29,7 +29,6 @@
 #include <vector>
 
 // libER
-#include <coresystem/cs_param.hpp>
 #include <param/param.hpp>
 
 #include "game_access.hpp"
@@ -181,6 +180,7 @@ struct IniConfig {
     bool show_descriptions = true;
     int  sort_mode = 0;
     float ui_scale = 0.0f;                  // 0 = auto (from the game's resolution)
+    float pad_scroll_speed = 1.0f;
     // Saved overlay panel geometry ([panel]); w/h <= 0 = nothing saved yet.
     float panel_x = -1.0f, panel_y = -1.0f, panel_w = 0.0f, panel_h = 0.0f;
 };
@@ -202,6 +202,7 @@ IniConfig load_config(const Ini& ini) {
     c.sort_mode = ini.get_int("overlay", "sort_mode", 0);
     const float uis = ini.get_float("overlay", "ui_scale", 0.0f);
     c.ui_scale = uis > 0.0f ? std::clamp(uis, 0.5f, 2.0f) : 0.0f;
+    c.pad_scroll_speed = std::clamp(ini.get_float("overlay", "pad_scroll_speed", 1.0f), 0.25f, 5.0f);
     // Saved panel geometry (written by the overlay on close; see save_config).
     c.panel_x = ini.get_float("panel", "x", -1.0f);
     c.panel_y = ini.get_float("panel", "y", -1.0f);
@@ -242,8 +243,11 @@ void build_state(const IniConfig& cfg) {
     // Live talisman names/effects from the game's message repository (mod-aware).
     // Feed it the full live accessory id set -- it fingerprints the description
     // FMG slots by matching their resolving-string id sets against these ids.
+    auto* accessories = find_param_file(from::param::param_index::EquipParamAccessory,
+                                        "EQUIP_PARAM_ACCESSORY_ST");
+    auto* sp_effects = find_param_file(from::param::param_index::SpEffectParam, "SP_EFFECT_PARAM_ST");
     std::vector<int> all_ids;
-    for (auto [pid, row] : from::param::EquipParamAccessory) {
+    for (auto [pid, row] : ParamRows<from::paramdef::EQUIP_PARAM_ACCESSORY_ST>{accessories}) {
         (void)row;
         all_ids.push_back(static_cast<int>(pid));
     }
@@ -261,6 +265,7 @@ void build_state(const IniConfig& cfg) {
     g_state.show_descriptions = cfg.show_descriptions;
     g_state.sort_mode = cfg.sort_mode;
     g_state.ui_scale = cfg.ui_scale;
+    g_state.pad_scroll_speed = cfg.pad_scroll_speed;
     g_state.panel_x = cfg.panel_x;
     g_state.panel_y = cfg.panel_y;
     g_state.panel_w = cfg.panel_w;
@@ -274,15 +279,12 @@ void build_state(const IniConfig& cfg) {
     // skipped when refCategory==1, which is a Bullet, not a SpEffect) -- and
     // `residentSpEffectId1..4` (a rarer "extra resident effect" slot). We take the
     // union so every talisman that references a real SpEffect resolves.
-    auto sp_exists = [](int id) -> bool {
-        if (id <= 0) return false;
-        auto [sr, sok] = from::param::SpEffectParam[id];
-        (void)sr;
-        return sok;
+    auto sp_exists = [&](int id) -> bool {
+        return id > 0 && find_param_row<from::paramdef::SP_EFFECT_PARAM_ST>(sp_effects, id);
     };
 
     int noeffect = 0, noname = 0, from_ref = 0, from_resident = 0, mod_added = 0;
-    for (auto [pid, row] : from::param::EquipParamAccessory) {
+    for (auto [pid, row] : ParamRows<from::paramdef::EQUIP_PARAM_ACCESSORY_ST>{accessories}) {
         Talisman t;
         t.accessory_id = static_cast<int>(pid);
         if (kBlacklistedAccessories.count(t.accessory_id)) continue; // cut content
@@ -371,7 +373,7 @@ void save_config() {
 
     bool show_descriptions, hide_effect_icons;
     int  sort_mode;
-    float ui_scale, px, py, pw, ph;
+    float ui_scale, pscroll, px, py, pw, ph;
     std::string open_key_label, open_pad_label;
     {
         std::lock_guard<std::mutex> lk(g_state_mutex);
@@ -379,6 +381,7 @@ void save_config() {
         hide_effect_icons = g_state.hide_effect_icons;
         sort_mode = g_state.sort_mode;
         ui_scale = g_state.ui_scale;
+        pscroll = g_state.pad_scroll_speed;
         open_key_label = g_state.open_key_label;
         open_pad_label = g_state.open_pad_label;
         px = g_state.panel_x; py = g_state.panel_y;
@@ -386,6 +389,8 @@ void save_config() {
     }
     char ui_scale_val[16];
     std::snprintf(ui_scale_val, sizeof(ui_scale_val), "%.2f", ui_scale);
+    char pscroll_val[16];
+    std::snprintf(pscroll_val, sizeof(pscroll_val), "%.2f", pscroll);
 
     // Panel geometry: only persisted once the overlay has actually been open
     // (w/h stay 0 until then -- don't write a bogus zero-sized panel).
@@ -424,6 +429,8 @@ void save_config() {
          "; overlay list order: 0 = Talisman ID, 1 = Name (A-Z), 2 = In-game menu order"},
         {"ui_scale", ui_scale_val,
          "; overlay size: 0 = auto (scales with your resolution -- 1440p and up), or force 0.50 - 2.00"},
+        {"pad_scroll_speed", pscroll_val,
+         "; controller RT/LT list scroll speed: 0.5 - 3.0 (Options in the overlay)"},
     };
 
     // Options this DLL version has RETIRED. Any line assigning one of these --
@@ -504,6 +511,7 @@ void save_config() {
                 else if (key_norm == "hide_effect_icons") rewrite(hide_effect_icons ? "1" : "0");
                 else if (key_norm == "sort_mode") rewrite(std::to_string(sort_mode));
                 else if (key_norm == "ui_scale") rewrite(ui_scale_val);
+                else if (key_norm == "pad_scroll_speed") rewrite(pscroll_val);
             } else if (have_panel) { // [panel]: the overlay owns every value
                 for (int i = 0; i < 4; ++i)
                     if (key_norm == pkeys[i]) { rewrite(pvals[i]); pwrote[i] = true; }
@@ -701,6 +709,14 @@ void run_loop() {
     std::unordered_set<int> abandoned;      // ids we gave up re-applying
     constexpr int kContestedLimit = 8;
 
+    // A load or respawn refills HP, FP and the resistances before our effects
+    // are back, so the raised max leaves them short. Stats that were full when we
+    // re-applied are kept full while the max rises. Regen is fine, damage ends it.
+    int full_at[kStatCount] = {};  // value it was full at, -1 = not tracked
+    uintptr_t refill_player = 0;
+    ULONGLONG refill_until = 0;
+    constexpr ULONGLONG kRefillWindowMs = 20000;
+
     for (;;) {
         // ── per-character presets: detect a character load / switch ──
         // get_character_name() returns "" at the main menu / on a failed read, so
@@ -815,6 +831,28 @@ void run_loop() {
         active_set.clear();
         active_set.insert(active.begin(), active.end());
 
+        if (refill_until) {
+            StatAddrs st[kStatCount];
+            if (player != refill_player || GetTickCount64() > refill_until ||
+                !get_stat_addrs(player, st)) {
+                refill_until = 0;
+            } else {
+                std::string done;
+                for (int s = 0; s < kStatCount; ++s) {
+                    int cur = 0, max = 0;
+                    if (full_at[s] < 0 || !mem::safe_read(st[s].cur, cur) ||
+                        !mem::safe_read(st[s].max, max))
+                        continue;
+                    if (cur < full_at[s]) { full_at[s] = -1; continue; } // took damage
+                    if (max > cur && mem::safe_write(st[s].cur, max)) {
+                        full_at[s] = max;
+                        done += std::string(done.empty() ? "" : ", ") + kStatNames[s];
+                    }
+                }
+                if (!done.empty()) flog("refilled after re-applying effects: %s", done.c_str());
+            }
+        }
+
         // Score the tug-of-war: an effect we applied and still want that is
         // no longer on the player was removed EXTERNALLY (we only remove
         // un-desired ones). One-off vanishes (area transitions, deaths) decay
@@ -857,8 +895,23 @@ void run_loop() {
 
         // Apply: desired effects not currently on the player.
         if (g_apply) {
+            bool snapped = false;
             for (int id : desired) {
                 if (active_set.count(id) || abandoned.count(id)) continue;
+                if (!snapped) {
+                    snapped = true;
+                    if (!refill_until) std::fill(std::begin(full_at), std::end(full_at), -1);
+                    StatAddrs st[kStatCount];
+                    if (get_stat_addrs(player, st))
+                        for (int s = 0; s < kStatCount; ++s) {
+                            int cur = 0, max = 0;
+                            if (mem::safe_read(st[s].cur, cur) && mem::safe_read(st[s].max, max) &&
+                                cur > 0 && cur == max)
+                                full_at[s] = cur;
+                        }
+                    refill_player = player;
+                    refill_until = GetTickCount64() + kRefillWindowMs;
+                }
                 // Before the add, not after: if the game latches the icon when
                 // the effect is created, patching afterwards would be a tick late.
                 if (hide_icons && icons::hide(id) && g_log_each)
@@ -990,6 +1043,14 @@ DWORD WINAPI run(LPVOID) {
         if (!g_gamedataman_var)
             flog("[WARN] GameDataMan unresolved -- Progression Mode + per-character presets disabled");
 
+        g_worldchrman_variable = resolve_global_ptr(kWorldChrManAob, "WorldChrMan");
+        g_solo_param_repository_variable =
+            resolve_global_ptr(kSoloParamRepositoryAob, "SoloParamRepository");
+        if (!g_worldchrman_variable || !g_solo_param_repository_variable) {
+            flog("[ERROR] this game version could not be resolved -- the mod stays inactive");
+            return 0;
+        }
+
         // Load the per-character presets file into memory (worker-thread mirror).
         // GameDataMan is what get_character_name() reads through; without it the
         // key can't resolve and the mod stays on the global .ini selections.
@@ -1012,6 +1073,7 @@ DWORD WINAPI run(LPVOID) {
             g_state.show_descriptions = cfg.show_descriptions;
             g_state.sort_mode = cfg.sort_mode;
             g_state.ui_scale = cfg.ui_scale;
+            g_state.pad_scroll_speed = cfg.pad_scroll_speed;
             g_state.panel_x = cfg.panel_x;
             g_state.panel_y = cfg.panel_y;
             g_state.panel_w = cfg.panel_w;
@@ -1029,7 +1091,9 @@ DWORD WINAPI run(LPVOID) {
         }
 
         flog("waiting for params...");
-        from::CS::SoloParamRepository::wait_for_params(-1);
+        while (!find_param_file(from::param::param_index::EquipParamAccessory, "EQUIP_PARAM_ACCESSORY_ST") ||
+               !find_param_file(from::param::param_index::SpEffectParam, "SP_EFFECT_PARAM_ST"))
+            Sleep(50);
 
         // Compat mode: "params ready" is exactly when a code-patching mod like
         // erdGameTools starts applying its param edits and feature pokes -- the
@@ -1061,7 +1125,7 @@ DWORD WINAPI run(LPVOID) {
             static const char* kOverlayKeys[] = {
                 "toggle_key", "toggle_gamepad_combo", "allow_stacking",
                 "progression_mode", "hide_effect_icons", "show_descriptions",
-                "sort_mode", "ui_scale",
+                "sort_mode", "ui_scale", "pad_scroll_speed",
             };
             static const char* kRetiredKeys[] = {"focus_input"};
             bool needs_migration = false;

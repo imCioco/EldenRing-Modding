@@ -13,13 +13,31 @@ namespace cte {
 //  via the enumeration log (debug_console = 1) before trusting them.
 // ============================================================
 
-// WorldChrMan singleton pointer = module_base + this (libER GLOBAL_WorldChrMan).
-constexpr uintptr_t kWorldChrManOffset = 0x3D65F88;
+// The global pointers are found by signature (rip-relative at +3, length 7), so no
+// game build is hardcoded; each is unique in every build from 1.16 through 1.17.2.
+// The WorldChrMan one ends in `cmp [rax+1E508h],rbx`, so a match also proves kPlayerInsOffset.
+constexpr const char* kWorldChrManAob =
+    "48 8B 05 ?? ?? ?? ?? 48 85 C0 74 18 BD 01 00 00 00 89 6C 24 30 48 39 98 08 E5 01 00";
+constexpr const char* kSoloParamRepositoryAob =
+    "48 8B 0D ?? ?? ?? ?? 48 85 C9 0F 84 ?? ?? ?? ?? 45 33 C0 BA 8E 00 00 00";
+extern uintptr_t g_worldchrman_variable;
+extern uintptr_t g_solo_param_repository_variable;
 // WorldChrMan + this -> local PlayerIns (ChrIns*). Confirmed (TGA CT getPlayerIns).
 constexpr uintptr_t kPlayerInsOffset   = 0x1E508;
 
 // ChrIns + this -> SpecialEffect manager (the SpEffect list owner).
 constexpr uintptr_t kSpEffectManagerOffset = 0x178;
+// ChrIns + this -> module container; container +0x0 -> CSChrDataModule (HP
+// 0x138 / max 0x13C, FP 0x148 / max 0x14C), +0x20 -> CSChrResistModule (7
+// current resistances at 0x10, their maxima at 0x2C). Sources: vswarte/
+// fromsoftware-rs, vawser/Smithbox, samjviana/souls_vision.
+constexpr uintptr_t kModulesOffset      = 0x190;
+constexpr uintptr_t kDataModuleOffset   = 0x0;
+constexpr uintptr_t kResistModuleOffset = 0x20;
+constexpr uintptr_t kHpOffset = 0x138, kMaxHpOffset = 0x13C;
+constexpr uintptr_t kFpOffset = 0x148, kMaxFpOffset = 0x14C;
+constexpr uintptr_t kResistOffset = 0x10, kMaxResistOffset = 0x2C;
+
 // SpEffect manager + this -> first list slot (pointer). NOTE: the active-effect
 // list lives one indirection BELOW the manager -- the manager holds a pointer to
 // the head slot, it is not the head itself. (Confirmed: TGA CT SpEffect.eraseAll.)

@@ -63,4 +63,9 @@ Result draw(const Frame& f);
 // never mid-interaction).
 void reset_on_close();
 
+// Search box focus: the backend polls Esc and the open key outside ImGui, and
+// must not act on them while the player is typing.
+bool search_focused();
+void clear_search_focus();
+
 } // namespace cte::overlay::ui
